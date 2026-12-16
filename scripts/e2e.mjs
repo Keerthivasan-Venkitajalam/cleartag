@@ -51,6 +51,9 @@ const page = await context.newPage();
 const errors = [];
 page.on('pageerror', (e) => errors.push(String(e)));
 page.on('requestfailed', (r) => errors.push(`request failed: ${r.url()}`));
+page.on('console', (m) => {
+  if (m.type() === 'error' || m.type() === 'warning') console.log(`  console ${m.type()}: ${m.text().slice(0, 200)}`);
+});
 const external = [];
 page.on('request', (r) => {
   if (!r.url().startsWith(base) && !r.url().startsWith('blob:') && !r.url().startsWith('data:')) external.push(r.url());
@@ -65,6 +68,8 @@ await page.setInputFiles('#file', join(FIX, 'writer.pdf'));
 await page.waitForSelector('#work:not([hidden])', { timeout: 30_000 });
 const summary = await page.textContent('#summary');
 check(/4 failed/.test(summary), `summary counts the failures (${summary.replace(/\s+/g, ' ').slice(0, 90)})`);
+// The page and its boxes render after the summary.
+await page.waitForSelector('.box', { timeout: 15_000 }).catch(() => {});
 check((await page.locator('.box').count()) > 10, 'reading-order boxes drawn on the page');
 check(await page.isVisible('text=Heading styles are tagged as headings'), 'finds the heading style mapped to P');
 await page.screenshot({ path: join(OUT, 'e2e-checks.png') });
@@ -73,6 +78,7 @@ await page.click('#tab-reader');
 check((await page.textContent('#reader-list')).includes('Heading level 3'), 'screen reader view announces headings');
 check((await page.locator('#reader-list .problem').count()) >= 1, 'screen reader view marks problems');
 await page.locator('#reader-list .ann').nth(3).click();
+await page.waitForSelector('.box.active', { timeout: 10_000 }).catch(() => {});
 check((await page.locator('.box.active').count()) === 1, 'selecting an item highlights it on the page');
 
 // Keyboard: arrows move between tabs.
@@ -108,7 +114,9 @@ await page.click('#tab-export');
 const [html] = await Promise.all([page.waitForEvent('download'), page.click('text=Download the HTML version')]);
 const htmlPath = join(OUT, 'e2e-rebuilt.html');
 await html.saveAs(htmlPath);
-check(readFileSync(htmlPath, 'utf8').includes('<h1>Quarterly Budget Report</h1>'), 'untagged PDF rebuilt as HTML with a real heading');
+const rebuilt = readFileSync(htmlPath, 'utf8');
+const bodyStart = rebuilt.slice(rebuilt.indexOf('<main>'), rebuilt.indexOf('<main>') + 160).replace(/\s+/g, ' ');
+check(rebuilt.includes('<h1>Quarterly Budget Report</h1>'), `untagged PDF rebuilt as HTML with a real heading (${bodyStart})`);
 
 check(errors.length === 0, `no page errors (${errors.slice(0, 3).join('; ') || 'none'})`);
 check(external.length === 0, `nothing loaded from other hosts (${external.slice(0, 3).join(', ') || 'none'})`);
