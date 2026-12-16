@@ -1,6 +1,9 @@
-import { getDocument, GlobalWorkerOptions } from 'pdfjs-dist';
+// The legacy build: the default one needs JavaScript from 2025-26 (Map.getOrInsert,
+// Math.sumPrecise, Uint8Array.fromBase64) that Firefox ESR 140, older Chromebooks and
+// managed school browsers do not have yet.
+import { getDocument, GlobalWorkerOptions } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 

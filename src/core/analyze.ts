@@ -34,7 +34,7 @@ export async function analyze(bytes: Uint8Array, open: OpenPdf, onProgress?: (me
     onProgress?.('Reading the text…', 0.4);
     if (!encrypted) text = await indexText(pdf, (done, total) => onProgress?.(`Reading the text… page ${done} of ${total}`, 0.4 + 0.5 * (done / total)));
   } catch (e) {
-    console.warn('[ClearTag] pdf.js could not read the file', e);
+    console.warn('[ClearTag] pdf.js could not read the file:', e instanceof Error ? `${e.name}: ${e.message}` : e);
   }
   onProgress?.('Checking…', 0.95);
   return { bytes, model, audit: audit(model, text?.get, encrypted), text, pdf };
