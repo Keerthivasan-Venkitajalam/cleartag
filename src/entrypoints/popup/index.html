@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>ClearTag</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <header>
+      <img src="/icon/48.png" alt="" width="26" height="26" />
+      <div>
+        <h1>ClearTag</h1>
+        <p>PDF accessibility, checked on your computer</p>
+      </div>
+    </header>
+    <p id="status" class="status" aria-live="polite"></p>
+    <button type="button" id="check" class="primary" hidden>Check this PDF</button>
+    <button type="button" id="open" class="ghost">Open a PDF from your computer</button>
+    <p class="fine">Nothing is uploaded. The PDF is read inside your browser.</p>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

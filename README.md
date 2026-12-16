@@ -1,0 +1,122 @@
+<div align="center">
+
+<img src="public/icon/128.png" alt="" width="88" height="88">
+
+# ClearTag
+
+**Check and fix PDF accessibility on your own computer.**
+PDF/UA and WCAG checks, a screen-reader view of the reading order, and safe fixes, in a browser extension and a website. Nothing is uploaded.
+
+[![CI](https://img.shields.io/github/actions/workflow/status/Keerthivasan-Venkitajalam/cleartag/ci.yml?branch=main&style=for-the-badge&label=CI)](https://github.com/Keerthivasan-Venkitajalam/cleartag/actions/workflows/ci.yml)
+[![license](https://img.shields.io/badge/license-MIT-green?style=for-the-badge)](LICENSE)
+[![PDF/UA](https://img.shields.io/badge/PDF%2FUA--1-ISO%2014289--1-3d4ff0?style=for-the-badge)](https://pdfa.org/resource/the-matterhorn-protocol/)
+
+**[Open ClearTag in your browser](https://keerthivasan-venkitajalam.github.io/cleartag/)** · [Install](#install) · [What it checks](#what-it-checks) · [Privacy](PRIVACY.md)
+
+</div>
+
+<img alt="ClearTag showing a course syllabus PDF: numbered reading-order boxes over the page, and the failed checks on the right" src="docs/checks.jpg" width="900">
+
+## Why
+
+Public universities, schools and US state and local governments must make their web documents meet WCAG 2.1 AA under the ADA Title II rule: by **April 26, 2027** for entities serving 50,000 people or more, a year later for smaller ones ([DOJ, Federal Register, April 20, 2026](https://www.federalregister.gov/documents/2026/04/20/2026-07663/extension-of-compliance-dates-for-nondiscrimination-on-the-basis-of-disability-accessibility-of-web)). The European Accessibility Act has applied since June 2025. Most of those documents are PDFs, and most PDFs fail.
+
+The tools that check them are Windows-only desktop programs, expensive plug-ins, or web services you upload files to, which is a problem for student records, health information and legal files. ClearTag runs entirely in the browser: on a Mac, a Chromebook, Linux or Windows, with nothing to install beyond an extension, or nothing at all on the website.
+
+## What it does
+
+- **Checks** the PDF against PDF/UA-1 (ISO 14289-1) requirements that software can decide, as catalogued by the [Matterhorn Protocol](https://pdfa.org/resource/the-matterhorn-protocol/), and related WCAG 2.1 success criteria. Every result names its checkpoint and criterion and links to it.
+- **Shows the reading order** a screen reader will follow, as numbered boxes on the page, and outlines text that is not tagged at all.
+- **Screen-reader view.** Lists what a screen reader announces, element by element ("Heading level 2", "Table, 4 rows, 2 columns", "Graphic" with no description), and can read it aloud.
+- **Fixes in place** what can be fixed without touching the drawn page:
+  - title and language;
+  - showing the title in the window;
+  - XMP metadata;
+  - heading styles that the authoring program mapped to plain paragraphs (a common LibreOffice and Word problem);
+  - skipped heading levels;
+  - table header scope;
+  - link descriptions and tab order;
+  - alternative text for figures and formulas;
+  - bookmarks made from the headings;
+  - the PDF/UA identifier, offered only when nothing that can't be fixed here remains.
+
+  Then it checks the fixed copy again and shows before and after.
+- **Exports** an accessible single-file HTML version of the document, built from its tags (or rebuilt from the layout when it has none), and an HTML report that keeps automated results apart from what a person must still review.
+
+<img alt="The screen reader tab listing announcements in reading order, with the first item highlighted on the page" src="docs/screen-reader.jpg" width="900">
+
+### An example
+
+The IRS's own Form W-9 (March 2024) declares PDF/UA-1. ClearTag finds two real problems in it:
+- **A skipped heading level:** "Specific Instructions" is an H2, followed directly by H4s.
+- **The window shows the file name, not the title:** `DisplayDocTitle` is false.
+
+## What it checks
+
+| Area | Checks | Matterhorn | WCAG |
+|---|---|---|---|
+| Tagging | Tagged; marked as tagged; no suspect tags; every drawing tagged or marked as artifact; tagged content reached from the tree | 01 | 1.3.1 |
+| Role mapping | Custom tags map to standard ones; no circular or standard remapping; heading styles tagged as headings | 02, 14 | 1.3.1, 4.1.2 |
+| Metadata | XMP present, title in `dc:title`, window shows title, PDF/UA identifier | 06, 07 | 2.4.2 |
+| Language | Document language present and valid | 11 | 3.1.1 |
+| Headings | Levels not skipped, first heading H1 | 14 | 1.3.1, 2.4.6 |
+| Graphics and math | Figures and formulas have alt text; placeholder alt text ("image1.png") | 13, 17 | 1.1.1 |
+| Tables and lists | Correct nesting; header cells present; header Scope or cell Headers | 09, 15 | 1.3.1 |
+| Annotations | Tab order follows structure; links tagged and described; other annotations described | 28 | 2.4.3, 2.4.4 |
+| Fonts | Embedded; ToUnicode for composite and Type 3 fonts | 31, 10 | 1.3.1 |
+| Scans | Image-only pages that need OCR | 08 | 1.4.5 |
+| Navigation | Bookmarks in long documents | | 2.4.5 |
+| Needs a person | Reading order, alt text accuracy, contrast, color, header/footer artifacts, link text | 04, 09, 13, 18, 28 | various |
+
+Passing every automated check does not make a document accessible or legally compliant. The Matterhorn Protocol lists 47 failure conditions only a person can judge, and ClearTag keeps those as an explicit "needs a person" list, never counted as passed.
+
+**Not yet:** automatic color-contrast measurement, tagging untagged content, OCR of scanned pages, and comparison against veraPDF across a public corpus. See the [roadmap](#roadmap).
+
+## Install
+
+- **Website:** [keerthivasan-venkitajalam.github.io/cleartag](https://keerthivasan-venkitajalam.github.io/cleartag/). Drop a PDF, nothing is uploaded.
+- **Extension (Chrome, Edge, Brave, Opera):** download `cleartag-…-chrome.zip` from the [latest release](https://github.com/Keerthivasan-Venkitajalam/cleartag/releases/latest), unpack it, open `chrome://extensions`, turn on Developer mode and choose *Load unpacked*. Then click ClearTag's toolbar button on any open PDF.
+- **Firefox (140+):** `cleartag-…-firefox.zip` from the same release, loaded in `about:debugging`.
+
+The extension asks for `activeTab` (to read the PDF in the current tab when you click the button, and only then) and `storage`. It has no host permissions and makes no network requests.
+
+## How it works
+
+```
+PDF bytes ──► pdf-lib ──► structure tree, RoleMap, MarkInfo, XMP, annotations, fonts
+          │              └► content-stream scanner: every drawing op inside an MCID, an artifact, or neither
+          └► pdf.js  ──► text and position of every marked-content sequence, page rendering
+                          │
+                 checks ◄─┴─► screen-reader view, reading-order overlay, HTML export
+                   │
+                 fixes (structure and metadata objects only) ──► pdf-lib save ──► checked again
+```
+
+- `src/core/content.ts`: a small PDF content-stream tokenizer. It follows marked content across a page's split streams, into form XObjects and through named property lists.
+- `src/core/model.ts`: builds the structure tree. It resolves roles through the RoleMap and keeps kids in reading order.
+- `src/core/checks.ts`, `fixes.ts`, `html.ts` and `report.ts`: the checks, fixes, screen-reader view and HTML export, and the report.
+- `src/entrypoints/studio`: the app. It is the same code in the extension and on the website.
+
+## Develop
+
+```bash
+npm ci --legacy-peer-deps
+npm test               # engine tests against tagged, untagged and PDF/UA fixtures
+npm run build          # extension → .output/chrome-mv3   (build:firefox for Firefox)
+npm run build:site     # website → dist/
+npm run e2e            # the website end to end in Chromium (after build:site)
+npm run fixtures       # rebuild test PDFs (LibreOffice for the tagged one)
+```
+
+## Roadmap
+
+1. Color contrast measured from the rendered page, with exact ratios per text run.
+2. A tag editor: retag a selection as a heading, list or table; mark decorations as artifacts; reorder.
+3. OCR for scanned pages, on the device.
+4. A batch mode for a folder of course PDFs, or a Canvas course's files, with one triage report.
+5. Agreement with veraPDF measured on public PDF/UA test corpora, published per release.
+6. Alt-text drafts from an on-device vision model, always shown for a person to edit.
+
+## License
+
+MIT. ClearTag uses [pdf-lib](https://github.com/Hopding/pdf-lib) (MIT) and [pdf.js](https://github.com/mozilla/pdf.js) (Apache-2.0).

@@ -1,0 +1,100 @@
+import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
+import type { Box } from '../core/text';
+
+// Draws one page and, over it, numbered boxes in reading order (and red outlines on text that
+// is not tagged), so a sighted author can see what a screen reader will follow.
+
+export interface OverlayBox {
+  box: Box;
+  order: number;
+  kind: string;
+  label: string;
+  /** Announcement index, for selecting from the page. */
+  ref: number;
+}
+
+export interface PageLayers {
+  boxes: OverlayBox[];
+  untagged: Box[];
+}
+
+export class PageView {
+  private canvas = document.createElement('canvas');
+  private overlay = document.createElement('div');
+  private frame = document.createElement('div');
+  private task?: RenderTask;
+  private token = 0;
+  onSelect?: (ref: number) => void;
+
+  constructor(private host: HTMLElement) {
+    this.frame.className = 'page-frame';
+    this.overlay.className = 'overlay';
+    this.canvas.setAttribute('aria-hidden', 'true');
+    this.frame.append(this.canvas, this.overlay);
+    host.replaceChildren(this.frame);
+    this.overlay.addEventListener('click', (e) => {
+      const el = (e.target as HTMLElement).closest<HTMLElement>('[data-ref]');
+      if (el) this.onSelect?.(Number(el.dataset.ref));
+    });
+  }
+
+  async show(pdf: PDFDocumentProxy, index: number, layers: PageLayers, options: { order: boolean; untagged: boolean; highlight?: number }) {
+    const token = ++this.token;
+    const page = await pdf.getPage(index + 1);
+    if (token !== this.token) return;
+    const base = page.getViewport({ scale: 1 });
+    const style = getComputedStyle(this.host);
+    const width = Math.max(280, this.host.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight) - 2);
+    const scale = width / base.width;
+    const viewport = page.getViewport({ scale });
+    const ratio = Math.min(2, window.devicePixelRatio || 1);
+    this.canvas.width = Math.floor(viewport.width * ratio);
+    this.canvas.height = Math.floor(viewport.height * ratio);
+    this.canvas.style.width = `${viewport.width}px`;
+    this.canvas.style.height = `${viewport.height}px`;
+    this.frame.style.width = `${viewport.width}px`;
+    this.frame.style.height = `${viewport.height}px`;
+    this.task?.cancel();
+    const ctx = this.canvas.getContext('2d')!;
+    this.task = page.render({ canvasContext: ctx, canvas: this.canvas, viewport, transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : undefined } as never);
+    try {
+      await this.task.promise;
+    } catch {
+      return; // cancelled by a newer render
+    }
+    if (token !== this.token) return;
+    const rect = (b: Box) => {
+      const [x0, y0, x1, y1] = viewport.convertToViewportRectangle([b.x0, b.y0, b.x1, b.y1]);
+      return { left: Math.min(x0, x1), top: Math.min(y0, y1), width: Math.abs(x1 - x0), height: Math.abs(y1 - y0) };
+    };
+    const nodes: HTMLElement[] = [];
+    if (options.untagged)
+      for (const b of layers.untagged) {
+        const el = document.createElement('div');
+        el.className = 'box untagged';
+        Object.assign(el.style, px(rect(b)));
+        el.title = 'Not tagged: a screen reader may skip this';
+        nodes.push(el);
+      }
+    if (options.order)
+      for (const o of layers.boxes) {
+        const el = document.createElement('div');
+        el.className = `box kind-${o.kind}${options.highlight === o.ref ? ' active' : ''}`;
+        el.dataset.ref = String(o.ref);
+        Object.assign(el.style, px(rect(o.box)));
+        el.title = `${o.order}. ${o.label}`;
+        const badge = document.createElement('span');
+        badge.className = 'badge';
+        badge.textContent = String(o.order);
+        el.append(badge);
+        nodes.push(el);
+      }
+    this.overlay.replaceChildren(...nodes);
+    this.overlay.querySelector('.active')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    page.cleanup();
+  }
+}
+
+function px(r: { left: number; top: number; width: number; height: number }) {
+  return { left: `${r.left}px`, top: `${r.top}px`, width: `${Math.max(4, r.width)}px`, height: `${Math.max(4, r.height)}px` };
+}

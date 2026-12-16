@@ -1,0 +1,11 @@
+node_modules
+.output
+.wxt
+dist
+out
+coverage
+*.log
+.claude/settings.local.json
+tests/*.local.test.ts
+public/pdfjs
+.claude/

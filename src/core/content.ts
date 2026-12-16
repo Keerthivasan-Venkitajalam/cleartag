@@ -1,0 +1,294 @@
+// A small reader for PDF content streams (ISO 32000-1, 7.8): just enough to tell, for every
+// painting operation, whether it sits inside tagged content (a marked-content sequence with an
+// MCID) or an artifact, and which MCIDs a page uses. That is what PDF/UA's first and most
+// failed requirement is about: all real content tagged, everything else marked as artifact.
+
+export type Token =
+  | { kind: 'num'; value: number }
+  | { kind: 'name'; value: string }
+  | { kind: 'str' }
+  | { kind: 'op'; value: string }
+  | { kind: 'arrayStart' }
+  | { kind: 'arrayEnd' }
+  | { kind: 'dictStart' }
+  | { kind: 'dictEnd' }
+  | { kind: 'bool' }
+  | { kind: 'null' };
+
+const WS = new Set([0x00, 0x09, 0x0a, 0x0c, 0x0d, 0x20]);
+const DELIM = new Set([0x28, 0x29, 0x3c, 0x3e, 0x5b, 0x5d, 0x7b, 0x7d, 0x2f, 0x25]);
+
+/** Tokens of a content stream. Inline image data (BI … ID … EI) is skipped as one 'op' token "BI". */
+export function* tokenize(data: Uint8Array): Generator<Token> {
+  let i = 0;
+  const n = data.length;
+  while (i < n) {
+    const c = data[i];
+    if (WS.has(c)) {
+      i++;
+      continue;
+    }
+    if (c === 0x25) {
+      // % comment to end of line
+      while (i < n && data[i] !== 0x0a && data[i] !== 0x0d) i++;
+      continue;
+    }
+    if (c === 0x2f) {
+      // /Name
+      let j = i + 1;
+      while (j < n && !WS.has(data[j]) && !DELIM.has(data[j])) j++;
+      yield { kind: 'name', value: decodeName(data, i + 1, j) };
+      i = j;
+      continue;
+    }
+    if (c === 0x28) {
+      // (literal string) with nesting and escapes
+      let depth = 1;
+      i++;
+      while (i < n && depth > 0) {
+        const d = data[i];
+        if (d === 0x5c) i += 2;
+        else {
+          if (d === 0x28) depth++;
+          else if (d === 0x29) depth--;
+          i++;
+        }
+      }
+      yield { kind: 'str' };
+      continue;
+    }
+    if (c === 0x3c) {
+      if (data[i + 1] === 0x3c) {
+        i += 2;
+        yield { kind: 'dictStart' };
+        continue;
+      }
+      // <hex string>
+      while (i < n && data[i] !== 0x3e) i++;
+      i++;
+      yield { kind: 'str' };
+      continue;
+    }
+    if (c === 0x3e) {
+      i += data[i + 1] === 0x3e ? 2 : 1;
+      yield { kind: 'dictEnd' };
+      continue;
+    }
+    if (c === 0x5b) {
+      i++;
+      yield { kind: 'arrayStart' };
+      continue;
+    }
+    if (c === 0x5d) {
+      i++;
+      yield { kind: 'arrayEnd' };
+      continue;
+    }
+    if (c === 0x7b || c === 0x7d) {
+      i++;
+      continue;
+    }
+    // number or operator/keyword
+    let j = i;
+    while (j < n && !WS.has(data[j]) && !DELIM.has(data[j])) j++;
+    if (j === i) {
+      i++;
+      continue;
+    }
+    const word = latin1(data, i, j);
+    i = j;
+    if (/^[+-]?(\d+\.?\d*|\.\d+)$/.test(word)) {
+      yield { kind: 'num', value: Number(word) };
+    } else if (word === 'true' || word === 'false') {
+      yield { kind: 'bool' };
+    } else if (word === 'null') {
+      yield { kind: 'null' };
+    } else if (word === 'BI') {
+      // Inline image: skip the dictionary and the binary data up to a whitespace-delimited EI.
+      const id = findInlineImageData(data, i);
+      i = id;
+      yield { kind: 'op', value: 'BI' };
+    } else {
+      yield { kind: 'op', value: word };
+    }
+  }
+}
+
+function findInlineImageData(data: Uint8Array, from: number): number {
+  const n = data.length;
+  let i = from;
+  // find "ID" keyword
+  while (i < n - 1) {
+    if (data[i] === 0x49 && data[i + 1] === 0x44 && (i === 0 || WS.has(data[i - 1])) && (i + 2 >= n || WS.has(data[i + 2]))) {
+      i += 3;
+      break;
+    }
+    i++;
+  }
+  // find whitespace EI whitespace
+  while (i < n - 1) {
+    if (WS.has(data[i]) && data[i + 1] === 0x45 && data[i + 2] === 0x49 && (i + 3 >= n || WS.has(data[i + 3]))) return i + 3;
+    i++;
+  }
+  return n;
+}
+
+function latin1(data: Uint8Array, from: number, to: number): string {
+  let s = '';
+  for (let k = from; k < to; k++) s += String.fromCharCode(data[k]);
+  return s;
+}
+
+function decodeName(data: Uint8Array, from: number, to: number): string {
+  return latin1(data, from, to).replace(/#([0-9a-fA-F]{2})/g, (_, h: string) => String.fromCharCode(Number.parseInt(h, 16)));
+}
+
+/** Operators that put marks on the page. */
+const PAINT = new Set(['Tj', 'TJ', "'", '"', 'S', 's', 'f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'sh', 'BI']);
+
+export interface ContentScan {
+  /** Painting operations outside any tagged sequence or artifact. */
+  untagged: number;
+  /** Of which text-showing operations. */
+  untaggedText: number;
+  /** Painting operations inside artifacts. */
+  artifacts: number;
+  /** Painting operations inside tagged content. */
+  tagged: number;
+  /** Text-showing operations anywhere. */
+  textOps: number;
+  /** Images drawn (XObject images and inline images). */
+  images: number;
+  /** MCIDs used on this page (or in this form). */
+  mcids: Set<number>;
+  /** MCIDs whose sequence actually draws something (empty BDC…EMC pairs are harmless). */
+  painted: Set<number>;
+}
+
+export interface XObjectInfo {
+  subtype: 'Image' | 'Form' | 'Other';
+  /** Decoded content of a form XObject. */
+  content?: Uint8Array;
+  /** This form's own resources. */
+  resources?: Resources;
+}
+
+/** Resource lookups for a content stream. */
+export interface Resources {
+  xobject(name: string): XObjectInfo | undefined;
+  /** The MCID of a named property list (`/Span /MC0 BDC`), if it has one. */
+  propertyMcid(name: string): number | undefined;
+}
+
+export const NO_RESOURCES: Resources = { xobject: () => undefined, propertyMcid: () => undefined };
+
+export function emptyScan(): ContentScan {
+  return { untagged: 0, untaggedText: 0, artifacts: 0, tagged: 0, textOps: 0, images: 0, mcids: new Set(), painted: new Set() };
+}
+
+/**
+ * Scans a content stream. `resolve` looks up XObjects by resource name, so form XObjects are
+ * followed (their content counts as painted where the form is drawn) and images are counted.
+ */
+export function scanContent(
+  data: Uint8Array,
+  res: Resources = NO_RESOURCES,
+  scan: ContentScan = emptyScan(),
+  inherited: 'none' | 'tagged' | 'artifact' = 'none',
+  depth = 0,
+): ContentScan {
+  // Each entry: what the sequence makes its content.
+  const stack: Array<'none' | 'tagged' | 'artifact'> = [];
+  const ids: Array<number | undefined> = [];
+  const operands: Token[] = [];
+  const state = () => {
+    for (let k = stack.length - 1; k >= 0; k--) if (stack[k] !== 'none') return stack[k];
+    return inherited;
+  };
+  const count = (text: boolean) => {
+    const s = state();
+    if (s === 'tagged') {
+      scan.tagged++;
+      for (let k = ids.length - 1; k >= 0; k--)
+        if (ids[k] !== undefined) {
+          scan.painted.add(ids[k]!);
+          break;
+        }
+    } else if (s === 'artifact') scan.artifacts++;
+    else {
+      scan.untagged++;
+      if (text) scan.untaggedText++;
+    }
+  };
+
+  for (const t of tokenize(data)) {
+    if (t.kind !== 'op') {
+      operands.push(t);
+      continue;
+    }
+    const op = t.value;
+    if (op === 'BMC') {
+      const tag = lastName(operands);
+      stack.push(tag === 'Artifact' ? 'artifact' : 'none');
+      ids.push(undefined);
+    } else if (op === 'BDC') {
+      const tag = firstName(operands);
+      const props = secondName(operands);
+      const mcid = mcidOf(operands) ?? (props ? res.propertyMcid(props) : undefined);
+      if (tag === 'Artifact') stack.push('artifact');
+      else if (mcid !== undefined) {
+        scan.mcids.add(mcid);
+        stack.push('tagged');
+      } else stack.push('none');
+      ids.push(tag === 'Artifact' ? undefined : mcid);
+    } else if (op === 'EMC') {
+      stack.pop();
+      ids.pop();
+    } else if (PAINT.has(op)) {
+      const text = op === 'Tj' || op === 'TJ' || op === "'" || op === '"';
+      if (text) scan.textOps++;
+      if (op === 'BI') scan.images++;
+      count(text);
+    } else if (op === 'Do') {
+      const name = lastName(operands);
+      const x = name ? res.xobject(name) : undefined;
+      if (x?.subtype === 'Image') {
+        scan.images++;
+        count(false);
+      } else if (x?.subtype === 'Form' && x.content && depth < 8) {
+        scanContent(x.content, x.resources ?? NO_RESOURCES, scan, state(), depth + 1);
+      } else if (x) count(false);
+    }
+    operands.length = 0;
+  }
+  return scan;
+}
+
+function lastName(ops: Token[]): string | undefined {
+  for (let k = ops.length - 1; k >= 0; k--) {
+    const t = ops[k];
+    if (t.kind === 'name') return t.value;
+  }
+  return undefined;
+}
+
+function secondName(ops: Token[]): string | undefined {
+  let seen = 0;
+  for (const t of ops) if (t.kind === 'name' && ++seen === 2) return t.value;
+  return undefined;
+}
+
+function firstName(ops: Token[]): string | undefined {
+  for (const t of ops) if (t.kind === 'name') return t.value;
+  return undefined;
+}
+
+/** The MCID in an inline property list: `/Tag << /MCID 3 >> BDC`. (A named property list can't carry one we can see.) */
+function mcidOf(ops: Token[]): number | undefined {
+  for (let k = 0; k < ops.length - 1; k++) {
+    const t = ops[k];
+    const next = ops[k + 1];
+    if (t.kind === 'name' && t.value === 'MCID' && next.kind === 'num') return next.value;
+  }
+  return undefined;
+}

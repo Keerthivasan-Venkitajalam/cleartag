@@ -1,0 +1,59 @@
+# Store listing kit
+
+What the Chrome Web Store, Microsoft Edge Add-ons and Firefox Add-ons forms ask for.
+
+## Listing
+
+**Name:** ClearTag – PDF accessibility checker
+
+**Short description** (from the manifest, under 132 characters):
+
+> Check and fix PDF accessibility (PDF/UA, WCAG) and hear what a screen reader reads. Private: nothing is uploaded.
+
+**Category:** Productivity (Chrome: Tools / Accessibility)
+
+**Description:**
+
+> ClearTag checks whether a PDF is accessible to people who use screen readers, and fixes what can be fixed safely, entirely on your computer.
+>
+> • Checks against PDF/UA (ISO 14289-1) requirements that software can decide, as listed in the Matterhorn Protocol, and related WCAG 2.1 criteria. Every result names its requirement and the pages it affects.
+> • Shows the reading order a screen reader follows as numbered boxes on the page, and outlines text that is not tagged at all.
+> • Lists what a screen reader announces, element by element, and can read it aloud.
+> • Fixes the common problems without changing how pages look: title, language, heading levels, heading styles tagged as paragraphs, table header scope, link descriptions, tab order, alternative text for images and formulas, bookmarks and metadata. Then checks the fixed copy again.
+> • Exports an accessible HTML version of the document and a report that keeps automated results apart from what a person must review.
+>
+> Built for the people who have to make documents accessible: faculty and instructional designers, government staff, publishers and anyone preparing for ADA Title II, Section 504 or the European Accessibility Act.
+>
+> Private by design: the PDF never leaves your computer. No account, no analytics, no server. Safe for student records, health and legal documents.
+>
+> Click the toolbar button on a PDF open in a tab, or open ClearTag and drop a file. Open source (MIT).
+
+## Single purpose
+
+> Check PDF documents for accessibility problems and repair the ones that can be repaired, on the user's computer.
+
+## Permission justifications
+
+| Permission | Justification |
+|---|---|
+| `activeTab` | When the user clicks the toolbar button on a tab showing a PDF, reads that PDF so it can be checked. Only for that tab and that click. |
+| `storage` | Passes the PDF from the toolbar button to ClearTag's own page, through the browser's local database; it is deleted as soon as the page reads it. |
+
+**Remote code:** none. All code, including pdf.js and its data files, ships in the package.
+
+## Privacy practices
+
+- **Tick:** *Website content* (the PDF the user chooses to check, processed only on the device).
+- **Leave unticked:** everything else.
+- **Certifications:** tick all three.
+- **Privacy policy URL:** `https://github.com/Keerthivasan-Venkitajalam/cleartag/blob/main/PRIVACY.md`
+
+## Images
+
+`docs/store-checks.jpg` and `docs/store-screen-reader.jpg` (1280 × 800). Edge needs PNG: `magick in.jpg out.png`.
+
+## Test instructions for reviewers
+
+1. Open any PDF in a tab, for example https://www.irs.gov/pub/irs-pdf/fw9.pdf, and click the ClearTag toolbar button, then **Check this PDF**.
+2. ClearTag opens in a new tab with the results. Try the **Screen reader** and **Fix** tabs; **Apply fixes** and **Export** download files.
+3. No account is needed; nothing is sent anywhere.

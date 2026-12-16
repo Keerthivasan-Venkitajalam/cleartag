@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ClearTag – PDF accessibility checker</title>
+    <meta name="description" content="Check PDFs against PDF/UA and WCAG, hear what a screen reader reads, and fix common problems. Everything runs on your computer." />
+    <link rel="icon" href="/icon/32.png" />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="top">
+      <a class="brand" href="./" aria-label="ClearTag home">
+        <img src="/icon/48.png" alt="" width="28" height="28" />
+        <span>ClearTag</span>
+      </a>
+      <p class="tagline">PDF accessibility, checked on your computer</p>
+      <div class="top-actions">
+        <button type="button" class="ghost" id="open-another" hidden>Check another PDF</button>
+        <a class="ghost" href="https://github.com/Keerthivasan-Venkitajalam/cleartag" rel="noopener" target="_blank">Source</a>
+      </div>
+    </header>
+
+    <main id="main">
+      <!-- Empty state -->
+      <section id="start" class="start">
+        <div class="hero">
+          <h1>Is your PDF accessible?</h1>
+          <p class="lead">
+            Check it against <b>PDF/UA</b> and <b>WCAG 2.1</b>, see the reading order a screen reader follows, and fix the common problems in place. The file never
+            leaves your computer.
+          </p>
+          <label class="drop" id="drop">
+            <input type="file" id="file" accept="application/pdf,.pdf" />
+            <span class="drop-icon" aria-hidden="true">
+              <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+                <path d="M14 3v5h5M12 17v-6M9 14l3-3 3 3" />
+              </svg>
+            </span>
+            <span class="drop-title">Drop a PDF here, or <u>choose a file</u></span>
+            <span class="drop-sub">Up to a few hundred pages. Nothing is uploaded.</span>
+          </label>
+          <ul class="points">
+            <li><b>Private.</b> Runs in your browser. Safe for student records, health and legal files.</li>
+            <li><b>Standards.</b> Checks from the Matterhorn Protocol (PDF/UA-1) and WCAG 2.1, each linked to its requirement.</li>
+            <li><b>Fixes.</b> Title, language, headings, table headers, link descriptions, alt text, bookmarks and metadata.</li>
+          </ul>
+          <p class="deadline" id="deadline"></p>
+        </div>
+      </section>
+
+      <!-- Working -->
+      <section id="busy" class="busy" hidden aria-live="polite">
+        <div class="spinner" aria-hidden="true"></div>
+        <p id="busy-msg">Reading…</p>
+      </section>
+
+      <!-- Results -->
+      <section id="work" class="work" hidden>
+        <div class="viewer-col">
+          <div class="viewer-bar">
+            <div class="pager">
+              <button type="button" class="icon" id="prev" aria-label="Previous page">‹</button>
+              <span id="page-label" aria-live="polite">Page 1 of 1</span>
+              <button type="button" class="icon" id="next" aria-label="Next page">›</button>
+            </div>
+            <label class="toggle"><input type="checkbox" id="show-order" checked /> Reading order</label>
+            <label class="toggle"><input type="checkbox" id="show-untagged" checked /> Untagged text</label>
+          </div>
+          <div class="viewer" id="viewer"></div>
+        </div>
+
+        <div class="panel-col">
+          <div class="summary" id="summary"></div>
+          <div class="tabs" role="tablist" aria-label="Results">
+            <button type="button" role="tab" id="tab-checks" aria-controls="pane-checks" aria-selected="true">Checks</button>
+            <button type="button" role="tab" id="tab-reader" aria-controls="pane-reader" aria-selected="false" tabindex="-1">Screen reader</button>
+            <button type="button" role="tab" id="tab-fix" aria-controls="pane-fix" aria-selected="false" tabindex="-1">Fix</button>
+            <button type="button" role="tab" id="tab-export" aria-controls="pane-export" aria-selected="false" tabindex="-1">Export</button>
+            <span class="tab-thumb" aria-hidden="true"></span>
+          </div>
+          <div class="pane" role="tabpanel" id="pane-checks" aria-labelledby="tab-checks"></div>
+          <div class="pane" role="tabpanel" id="pane-reader" aria-labelledby="tab-reader" hidden></div>
+          <div class="pane" role="tabpanel" id="pane-fix" aria-labelledby="tab-fix" hidden></div>
+          <div class="pane" role="tabpanel" id="pane-export" aria-labelledby="tab-export" hidden></div>
+        </div>
+      </section>
+    </main>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
