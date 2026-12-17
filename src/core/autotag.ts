@@ -640,8 +640,7 @@ function stripFormMcids(doc: PDFDocument): number {
         const strips = findTargets(data, resourcesOf(doc, inner)).filter((t) => t.kind === 'strip');
         if (strips.length) {
           const fresh = ctx.flateStream(insertAt(data, strips.map(STRIP)));
-          for (const [key, value] of stream.dict.entries())
-            if (!['Length', 'Filter', 'DecodeParms'].includes(key.decodeText())) fresh.dict.set(key, value);
+          for (const [key, value] of stream.dict.entries()) if (!['Length', 'Filter', 'DecodeParms'].includes(key.decodeText())) fresh.dict.set(key, value);
           ctx.assign(v, fresh);
           n++;
         }
