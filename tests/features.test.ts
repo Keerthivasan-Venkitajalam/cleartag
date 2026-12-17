@@ -199,7 +199,8 @@ describe('batch triage', () => {
       batchRow('scan.pdf', 1, untagged.audit),
       errorRow('broken.pdf', 3, 'Not a PDF'),
     ];
-    expect(rows[2].effort).toBe('Rebuild');
+    // Untagged but with real text: ClearTag can tag it, then a person reviews.
+    expect(rows[2].effort).toBe('Needs work');
     expect(['Quick fixes', 'Needs work']).toContain(rows[1].effort);
     expect(sortRows(rows).map((r) => r.name)[0]).toBe('broken.pdf');
     const csv = toCsv(rows);

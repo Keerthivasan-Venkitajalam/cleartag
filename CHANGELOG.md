@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-17
+
+### Added
+- Automatic tagging of untagged PDFs, on the computer: headings (from size, weight, and numbered titles in capitals), paragraphs, bullet and numbered lists, figures with bounding boxes, links with the words under them, form fields and other annotations, and running headers, footers, page numbers and decorations as artifacts. Pages draw exactly as before; tests compare pdf.js's operator lists. Available from the summary and the Fix tab, with "start over" to undo.
+- Fix all in batch mode: tags untagged files and applies every fix that needs no person to every file, shows failed checks before and after, and downloads the fixed files as one ZIP with the triage CSV and report.
+- Form field checks (every field has a name; fields are tagged) and a fix that names fields from the label printed beside them.
+- The document language is detected from the text (scripts, then common words for Latin-script languages) and offered in the Fix tab.
+- Internal links get descriptions from their destination ("Section 3", "Reference vaswani2017").
+- The screen-reader view announces form fields by kind and name, and links without text by their description.
+- Keyboard shortcut Alt+Shift+K to check the PDF in the current tab.
+
+### Changed
+- Batch effort: untagged files with real text are "Needs work" (ClearTag can tag them), not "Rebuild"; "Rebuild" is for scanned and encrypted files.
+
+### Fixed
+- Text inside artifacts was outlined on the page as untagged.
+- Text set at an angle got a wrong box on the page.
+- Alternative text typed after moving elements in the tag editor could go to the wrong figure.
+
 ## [0.2.0] - 2026-12-17
 
 ### Added
@@ -28,5 +47,6 @@ All notable changes to this project are documented here. The format follows
 - Exports: the fixed PDF, an accessible HTML version (from the tags, or rebuilt from the layout), and an HTML report.
 - Browser extension (Chrome, Edge, Firefox) with only `activeTab` and `storage`, and the same app as a website.
 
+[0.3.0]: https://github.com/Keerthivasan-Venkitajalam/cleartag/releases/tag/v0.3.0
 [0.2.0]: https://github.com/Keerthivasan-Venkitajalam/cleartag/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Keerthivasan-Venkitajalam/cleartag/releases/tag/v0.1.0

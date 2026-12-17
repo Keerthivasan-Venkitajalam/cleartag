@@ -1,5 +1,6 @@
 import { PDFBool, PDFDict, PDFName, PDFNumber } from 'pdf-lib';
 import { type ContrastSummary, hex } from './contrast';
+import { fieldsOf, KIND_LABEL } from './forms';
 import { type McText, type Model, nodeText, type StructNode, text, xmpOf } from './model';
 
 // The checks. Each one tests a PDF/UA-1 requirement that software can decide (the Matterhorn
@@ -22,7 +23,9 @@ export type FixId =
   | 'tab-order'
   | 'bookmarks'
   | 'figure-alt'
-  | 'pdfua-id';
+  | 'pdfua-id'
+  | 'auto-tag'
+  | 'field-names';
 
 export interface CheckResult {
   id: string;
@@ -94,9 +97,12 @@ export function audit(model: Model, _mcText?: McText, encrypted = false, extras:
     detail: tagged
       ? `Structure tree with ${all.length} elements.`
       : 'There is no structure tree: screen readers get no headings, lists, tables or reading order.',
-    help: 'Tags must be added by the program that made the PDF (export with "tagged PDF" / "accessibility" on), or by rebuilding the document.',
+    help: tagged
+      ? 'Tags give screen readers headings, lists, tables and the reading order.'
+      : 'ClearTag can add tags on this computer from the layout: headings from type size and weight, lists, figures, links and form fields, with headers, footers and decorations marked as artifacts. Review the result. Re-exporting from the source with tagging on is still the best fix.',
     matterhorn: '01',
     wcag: ['1.3.1'],
+    fix: tagged || encrypted ? undefined : 'auto-tag',
   });
   add({
     id: 'marked',
@@ -494,6 +500,46 @@ export function audit(model: Model, _mcText?: McText, encrypted = false, extras:
         help: 'Notes, stamps and highlights need a text alternative.',
         matterhorn: '28',
         wcag: ['1.1.1'],
+      });
+    }
+  }
+
+  // ---- Checkpoint 28 / WCAG 4.1.2: form fields ----
+  const fields = fieldsOf(model);
+  if (fields.length) {
+    const unnamed = fields.filter((f) => !f.tu);
+    const fieldPages = (list: typeof fields) =>
+      unique(list.flatMap((f) => f.widgets.map((w) => w.page).filter((p): p is number => p !== undefined)).map((p) => p + 1));
+    add({
+      id: 'field-names',
+      title: 'Form fields have names',
+      status: unnamed.length ? 'fail' : 'pass',
+      detail: unnamed.length
+        ? `${unnamed.length} of ${fields.length} fields have no name (tooltip): ${unnamed
+            .slice(0, 4)
+            .map((f) => `${KIND_LABEL[f.kind].toLowerCase()} “${f.partial}”`)
+            .join(', ')}${unnamed.length > 4 ? '…' : ''}.`
+        : `All ${fields.length} fields have a name a screen reader can say.`,
+      help: 'Without a tooltip (/TU), a screen reader announces only “edit text” or “check box”, and people must guess what goes in it.',
+      matterhorn: '28',
+      wcag: ['4.1.2', '3.3.2', '1.3.1'],
+      pages: fieldPages(unnamed),
+      fix: unnamed.length ? 'field-names' : undefined,
+      count: unnamed.length,
+    });
+    if (tagged) {
+      const loose = fields.filter((f) => f.widgets.some((w) => !w.dict.has(PDFName.of('StructParent'))));
+      add({
+        id: 'field-tagged',
+        title: 'Form fields are tagged',
+        status: loose.length ? 'fail' : 'pass',
+        detail: loose.length
+          ? `${loose.length} of ${fields.length} fields are not in the structure tree.`
+          : `All ${fields.length} fields are in the structure tree.`,
+        help: 'Fields outside the tags are skipped in reading order, and keyboard users may not reach them in a sensible order.',
+        matterhorn: '28',
+        wcag: ['1.3.1', '4.1.2'],
+        pages: fieldPages(loose),
       });
     }
   }

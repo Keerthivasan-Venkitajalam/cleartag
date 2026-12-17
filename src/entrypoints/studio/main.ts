@@ -1,12 +1,16 @@
 import { PDFDocument } from 'pdf-lib';
 import { acrHtml, featuresOf } from '../../core/acr';
 import { type Analysis, analyze } from '../../core/analyze';
+import { fixAll, shouldAutoTag } from '../../core/autofix';
+import { autoTag } from '../../core/autotag';
 import { type BatchRow, batchHtml, batchRow, errorRow, sortRows, toCsv } from '../../core/batch';
 import { audit, type CheckResult, type FixId, headingTexts } from '../../core/checks';
 import { hex } from '../../core/contrast';
 import { applyFixes, EDITABLE_ROLES, type TagEdit } from '../../core/fixes';
+import { fieldsOf, KIND_LABEL, suggestFieldNames } from '../../core/forms';
 import { type Announcement, announcements, toHtml } from '../../core/html';
 import { buildModel, type McRef, nodeKey, type StructNode } from '../../core/model';
+import { allText, detectLanguage } from '../../core/lang';
 import { reportHtml } from '../../core/report';
 import type { Box } from '../../core/text';
 import { aiStatus, cropRegion, draftAlt } from '../../ui/ai';
@@ -15,10 +19,11 @@ import { takeFile } from '../../ui/handoff';
 import { openPdf } from '../../ui/pdfjs';
 import { installSpringEasings, Spring, SPRINGS } from '../../ui/spring';
 import { type PageLayers, PageView } from '../../ui/viewer';
+import { zip } from '../../core/zip';
 
 installSpringEasings();
 
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const el = <K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -35,7 +40,14 @@ const el = <K extends keyof HTMLElementTagNameMap>(
 
 interface State {
   name: string;
+  /** The file as it was opened. */
+  source: Uint8Array;
+  /** What fixes start from: the source, or the source with tags added automatically. */
   original: Uint8Array;
+  /** What automatic tagging did, when it ran. */
+  autoTagged?: string[];
+  /** The language the text looks like, for documents that do not say. */
+  detectedLang?: string;
   current: Analysis;
   /** Present after fixes: the analysis of the untouched file, for before/after. */
   before?: Analysis;
@@ -100,7 +112,7 @@ async function load(bytes: Uint8Array, name: string) {
   try {
     if (!isPdf(bytes)) throw new Error('This file does not start like a PDF.');
     const analysis = await analyze(bytes, openPdf, (m) => ($('busy-msg').textContent = m));
-    state = { name, original: bytes, current: analysis, applied: [], page: 0, items: [], overlays: new Map(), edits: new Map() };
+    state = { name, source: bytes, original: bytes, current: analysis, applied: [], page: 0, items: [], overlays: new Map(), edits: new Map() };
     backToBatch = from === 'batch';
     document.title = `${name} – ClearTag`;
     present();
@@ -135,6 +147,7 @@ function present() {
   if (!state) return;
   const a = state.current;
   state.items = announcements(a.model, a.text);
+  if (!a.audit.lang) state.detectedLang ??= detectLanguage(allText(a.text));
   state.overlays = buildOverlays(state);
   state.selected = undefined;
   state.page = Math.min(state.page, a.model.pages.length - 1);
@@ -247,11 +260,63 @@ function renderSummary() {
             ),
           ]
         : []),
+      ...(shouldAutoTag(s.current) ? [autoTagButton('No tags yet. ClearTag can add them from the layout, on this computer.')] : []),
     ),
   );
   // The ring fills with a spring.
   const fill = new Spring(0, (v) => ring.style.setProperty('--p', String(v)), SPRINGS.smooth);
   requestAnimationFrame(() => fill.to(ratio));
+}
+
+function autoTagButton(text: string) {
+  const b = el('button', { type: 'button', class: 'primary small' }, 'Add tags automatically');
+  b.addEventListener('click', runAutoTag);
+  return el('p', { class: 'cta' }, el('span', {}, text), b);
+}
+
+/** Tags an untagged file from its layout, then shows the result for review. */
+async function runAutoTag() {
+  const s = state;
+  if (!s) return;
+  stopSpeaking();
+  show('busy');
+  const progress = (m: string) => ($('busy-msg').textContent = m);
+  try {
+    const result = await autoTag(s.source, openPdf, progress);
+    contrastRun++;
+    // Tagging never changes how pages look, so the contrast measurement still holds.
+    const contrast = s.current.extras.contrast;
+    const after = await analyze(result.bytes, openPdf, progress, contrast ? { contrast } : {});
+    const before = s.before ?? s.current;
+    state = {
+      ...s,
+      original: result.bytes,
+      current: after,
+      before,
+      autoTagged: result.applied,
+      applied: result.applied,
+      edits: new Map(),
+      items: [],
+      overlays: new Map(),
+    };
+    present();
+    selectTab('reader');
+    startContrast();
+    toast('Tags added. Check the reading order and the headings here, then add alt text and the title in Fix.');
+  } catch (e) {
+    show('work');
+    toast(`Could not add tags: ${e instanceof Error ? e.message : String(e)}`, true);
+  }
+}
+
+/** Back to the file as it was opened. */
+async function startOver() {
+  const s = state;
+  if (!s) return;
+  const from = backToBatch;
+  await load(s.source, s.name);
+  backToBatch = from;
+  show('work');
 }
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -621,8 +686,37 @@ function renderFix() {
     runFixes(form);
   });
 
+  if (shouldAutoTag(s.current))
+    form.append(
+      el('h3', {}, 'Tags'),
+      el(
+        'div',
+        { class: 'auto-card' },
+        el(
+          'p',
+          {},
+          'This PDF has no tags. ClearTag can add them from the layout: headings from type size and weight, paragraphs, lists, figures, links and form fields. Running headers, footers, page numbers and decorations become artifacts. The pages look exactly the same.',
+        ),
+        autoTagButton('Takes a few seconds; nothing leaves this computer.'),
+      ),
+    );
+  else if (!a.tagged && !a.encrypted)
+    form.append(
+      el('h3', {}, 'Tags'),
+      el('p', { class: 'hint' }, 'These pages are pictures without text (scanned). Run text recognition (OCR) first, then open the result here to add tags.'),
+    );
+  if (s.autoTagged) {
+    const undo = el('button', { type: 'button', class: 'link' }, 'Remove them and start over');
+    undo.addEventListener('click', startOver);
+    form.append(
+      el('h3', {}, 'Tags'),
+      el('div', { class: 'auto-card done' }, el('p', {}, `${s.autoTagged.join('. ')}. Check them in the Screen reader tab.`), undo),
+    );
+  }
+
   // Title and language are always offered: they are the most common failures.
   const suggested = a.title || headingTexts(s.current.model, s.current.text?.get)[0]?.text || s.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ');
+  const detected = !a.lang ? s.detectedLang : undefined;
   form.append(
     el('h3', {}, 'Document'),
     field(
@@ -630,7 +724,11 @@ function renderFix() {
       el('input', { name: 'title', value: suggested, required: true, maxLength: 300 }),
       'What the document is, as it should appear in the window title.',
     ),
-    field('Language', langSelect(a.lang), 'The main language of the text.'),
+    field(
+      'Language',
+      langSelect(a.lang || detected),
+      detected ? `The main language of the text. Detected from the text: ${languageName(detected)}.` : 'The main language of the text.',
+    ),
   );
 
   const auto = failing.filter((c) => c.fix && FIX_LABELS[c.fix]);
@@ -654,12 +752,13 @@ function renderFix() {
       el('h3', {}, `Alternative text (${targets.length})`),
       el('p', { class: 'hint' }, 'Describe what each image shows or why it is there. Leave empty to skip.'),
     );
-    for (const { n, i } of targets.slice(0, 60)) {
+    for (const { n } of targets.slice(0, 60)) {
       const page = n.page ?? n.mcids[0]?.page;
       const go = el('button', { type: 'button', class: 'link' }, page !== undefined ? `Show page ${page + 1}` : 'Page unknown');
       if (page !== undefined) go.addEventListener('click', () => goToPage(page));
       const ta = el('textarea', {
-        name: `alt-${i}`,
+        // Keyed by object number, which survives saving, so edits that reorder tags do not mix them up.
+        name: `alt-${nodeKey(s.current.model, n)}`,
         rows: 2,
         placeholder:
           n.role === 'Formula' ? 'e.g. x squared plus y squared equals r squared' : 'e.g. Bar chart: enrollment rose from 2,100 to 2,600 between 2022 and 2025',
@@ -667,6 +766,25 @@ function renderFix() {
       const head = el('div', { class: 'alt-head' }, el('b', {}, n.role === 'Formula' ? 'Formula' : 'Figure'), go);
       form.append(el('div', { class: 'alt-row' }, head, ta));
       offerDraft(head, ta, n);
+    }
+  }
+
+  // Names for form fields, from the label printed next to each one.
+  const unnamed = fieldsOf(s.current.model).filter((f) => !f.tu);
+  if (unnamed.length) {
+    const guesses = suggestFieldNames(unnamed, s.current.text);
+    form.append(
+      el('h3', {}, `Form field names (${unnamed.length})`),
+      el('p', { class: 'hint' }, 'What a screen reader says for each field. Filled in from the label next to it; check each one.'),
+    );
+    for (const [i, f] of unnamed.slice(0, 80).entries()) {
+      const page = f.widgets.find((w) => w.page !== undefined)?.page;
+      const go = el('button', { type: 'button', class: 'link' }, page !== undefined ? `Show page ${page + 1}` : 'Page unknown');
+      if (page !== undefined) go.addEventListener('click', () => goToPage(page));
+      const input = el('input', { name: `field-${i}`, value: guesses.get(f.name) ?? '', placeholder: 'e.g. Email address', maxLength: 300 });
+      input.dataset.field = f.name;
+      input.setAttribute('aria-label', `Name for ${KIND_LABEL[f.kind].toLowerCase()} ${f.partial}`);
+      form.append(el('div', { class: 'alt-row' }, el('div', { class: 'alt-head' }, el('b', {}, `${KIND_LABEL[f.kind]} “${f.partial}”`), go), input));
     }
   }
 
@@ -706,11 +824,7 @@ function renderFix() {
       ),
     ),
     el('div', { class: 'fix-actions' }, el('button', { type: 'submit', class: 'primary' }, 'Apply fixes and check again')),
-    el(
-      'p',
-      { class: 'hint' },
-      'Fixes change tags and metadata only. Pages look exactly the same. Untagged content and scanned pages must be fixed where the PDF was made.',
-    ),
+    el('p', { class: 'hint' }, 'Fixes change tags and metadata only. Pages look exactly the same. Scanned pages need text recognition (OCR) first.'),
   );
   pane.replaceChildren(form);
 }
@@ -791,6 +905,14 @@ const LANGS: Array<[string, string]> = [
   ['vi', 'Vietnamese'],
 ];
 
+function languageName(code: string): string {
+  try {
+    return new Intl.DisplayNames(['en'], { type: 'language' }).of(code) ?? code;
+  } catch {
+    return code;
+  }
+}
+
 function langSelect(current?: string) {
   const sel = el('select', { name: 'lang' });
   const guess = current || navigator.language || 'en-US';
@@ -821,16 +943,21 @@ async function runFixes(form: HTMLFormElement) {
   if (data.get('pdfua') === 'on') fixes.add('pdfua-id');
   const altIndexes = [...data.keys()].filter((k) => k.startsWith('alt-'));
   if (altIndexes.length) fixes.add('figure-alt');
+  const fieldNames = new Map<string, string>();
+  for (const input of form.querySelectorAll<HTMLInputElement>('input[data-field]'))
+    if (input.value.trim()) fieldNames.set(input.dataset.field!, input.value.trim());
+  if (fieldNames.size) fixes.add('field-names');
   show('busy');
   $('busy-msg').textContent = 'Applying fixes…';
   try {
     // Always start from the untouched file, so applying twice never stacks changes.
     const doc = await PDFDocument.load(s.original, { updateMetadata: false, throwOnInvalidObject: false });
     const model = buildModel(doc);
+    const byKey = new Map(model.all.map((n) => [nodeKey(model, n), n]));
     const alts = new Map<StructNode, string>();
     for (const k of altIndexes) {
       const v = String(data.get(k) ?? '').trim();
-      const node = model.all[Number(k.slice(4))];
+      const node = byKey.get(k.slice(4));
       if (v && node) alts.set(node, v);
     }
     const before = s.before ?? s.current;
@@ -839,14 +966,15 @@ async function runFixes(form: HTMLFormElement) {
       title: String(data.get('title') ?? ''),
       lang: String(data.get('lang') ?? ''),
       alts,
-      mcText: before.text?.get,
+      mcText: (s.autoTagged ? s.current : before).text?.get,
       edits: s.edits,
+      fieldNames,
     });
     contrastRun++;
     // Fixes never change how pages look, so the contrast measurement still holds.
     const contrast = before.extras.contrast ?? s.current.extras.contrast;
     const after = await analyze(result.bytes, openPdf, (m) => ($('busy-msg').textContent = m), contrast ? { contrast } : {});
-    state = { ...s, current: after, before, applied: result.applied, overlays: new Map(), items: [] };
+    state = { ...s, current: after, before, applied: [...(s.autoTagged ?? []), ...result.applied], overlays: new Map(), items: [] };
     present();
     selectTab('export');
     startContrast();
@@ -928,18 +1056,18 @@ function download(bytes: Uint8Array, name: string, type: string) {
 
 // ---------- many files ----------
 
-let batch: { files: File[]; rows: Map<File, BatchRow> } | undefined;
+let batch: { files: File[]; rows: Map<File, BatchRow>; fixed: Map<File, Uint8Array>; busy: boolean } | undefined;
 
 async function runBatch(files: File[]) {
   contrastRun++;
-  batch = { files, rows: new Map() };
+  batch = { files, rows: new Map(), fixed: new Map(), busy: true };
   const run = batch;
   backToBatch = false;
   show('batch');
   document.title = `${files.length} PDFs – ClearTag`;
   $('batch-title').textContent = `Checking ${files.length} PDFs…`;
-  $<HTMLButtonElement>('batch-csv').disabled = true;
-  $<HTMLButtonElement>('batch-report').disabled = true;
+  for (const id of ['batch-csv', 'batch-report', 'batch-fix']) $<HTMLButtonElement>(id).disabled = true;
+  $('batch-zip').hidden = true;
   renderBatch();
   for (const [i, f] of files.entries()) {
     if (batch !== run) return;
@@ -962,9 +1090,62 @@ async function runBatch(files: File[]) {
   $('batch-title').textContent = `${files.length} PDFs checked`;
   $('batch-meta').textContent =
     `${rows.reduce((n, r) => n + r.pages, 0)} pages. Most work first. Contrast and the screen reader view are in each file's full check.`;
-  $<HTMLButtonElement>('batch-csv').disabled = false;
-  $<HTMLButtonElement>('batch-report').disabled = false;
+  run.busy = false;
+  for (const id of ['batch-csv', 'batch-report']) $<HTMLButtonElement>(id).disabled = false;
+  $<HTMLButtonElement>('batch-fix').disabled = !rows.some((r) => !r.error && r.fixable);
 }
+
+/** Applies every fix that needs no person to every file, and offers them as one ZIP. */
+async function fixBatch() {
+  const run = batch;
+  if (!run || run.busy) return;
+  run.busy = true;
+  const fixBtn = $<HTMLButtonElement>('batch-fix');
+  fixBtn.disabled = true;
+  const todo = run.files.filter((f) => {
+    const r = run.rows.get(f);
+    return r && !r.error && r.fixable && !run.fixed.has(f);
+  });
+  const lang = navigator.language || 'en-US';
+  let failed = 0;
+  for (const [i, f] of todo.entries()) {
+    if (batch !== run) return;
+    const row = run.rows.get(f)!;
+    const msg = (m: string) => ($('batch-meta').textContent = `Fixing ${i + 1} of ${todo.length}: ${f.name} – ${m}`);
+    try {
+      const result = await fixAll(new Uint8Array(await f.arrayBuffer()), f.name, openPdf, { lang }, msg);
+      run.fixed.set(f, result.bytes);
+      const failing = result.after.results.filter((c) => c.status === 'fail');
+      row.after = { fail: failing.length, failed: failing.map((c) => c.title), applied: result.applied, autoTagged: result.autoTagged };
+    } catch (e) {
+      failed++;
+      console.warn('[ClearTag] fix', f.name, e);
+    }
+    renderBatch();
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  if (batch !== run) return;
+  run.busy = false;
+  const before = [...run.rows.values()].filter((r) => r.after).reduce((n, r) => n + r.fail, 0);
+  const after = [...run.rows.values()].reduce((n, r) => n + (r.after?.fail ?? 0), 0);
+  $('batch-title').textContent = `${plural(run.fixed.size, 'file')} fixed`;
+  $('batch-meta').textContent =
+    `${before} → ${after} failed checks.${failed ? ` ${plural(failed, 'file')} could not be fixed.` : ''} What is left needs a person: alt text, reading order review, or the source file.`;
+  $('batch-zip').hidden = run.fixed.size === 0;
+  fixBtn.disabled = true;
+}
+
+$('batch-fix').addEventListener('click', fixBatch);
+$('batch-zip').addEventListener('click', () => {
+  if (!batch?.fixed.size) return;
+  const rows = [...batch.rows.values()];
+  const entries = [...batch.fixed].map(([f, data]) => ({ name: f.name.replace(/\.pdf$/i, '-accessible.pdf'), data }));
+  entries.push(
+    { name: 'pdf-accessibility-triage.csv', data: new TextEncoder().encode(toCsv(rows)) },
+    { name: 'pdf-accessibility-triage.html', data: new TextEncoder().encode(batchHtml(rows, VERSION)) },
+  );
+  download(zip(entries), 'accessible-pdfs.zip', 'application/zip');
+});
 
 function renderBatch() {
   if (!batch) return;
@@ -973,22 +1154,35 @@ function renderBatch() {
   const tbody = $('batch-rows');
   tbody.replaceChildren(
     ...rows.map((r) => {
-      const open = el('button', { type: 'button', class: 'ghost small' }, 'Open');
-      open.setAttribute('aria-label', `Open ${r.name}`);
+      const f = fileOf.get(r);
+      const fixedBytes = f ? batch?.fixed.get(f) : undefined;
+      const open = el('button', { type: 'button', class: 'ghost small' }, fixedBytes ? 'Review' : 'Open');
+      open.setAttribute('aria-label', `${fixedBytes ? 'Review the fixed copy of' : 'Open'} ${r.name}`);
       open.disabled = !!r.error;
       open.addEventListener('click', () => {
-        const f = fileOf.get(r);
-        if (f) loadFile(f);
+        if (fixedBytes) load(fixedBytes, r.name.replace(/\.pdf$/i, '-accessible.pdf'));
+        else if (f) loadFile(f);
       });
+      const failCell = r.after
+        ? el('td', { class: 'n' }, el('s', {}, String(r.fail)), ' → ', el('b', {}, String(r.after.fail)))
+        : el('td', { class: 'n' }, String(r.fail));
+      if (r.after) failCell.setAttribute('aria-label', `${r.fail} before fixes, ${r.after.fail} after`);
       return el(
         'tr',
         {},
         el('th', { scope: 'row', class: 'name' } as never, r.name),
         el('td', {}, el('span', { class: `effort e-${r.effort.toLowerCase().replace(/\s+/g, '-')}` }, r.effort)),
         el('td', { class: 'n' }, String(r.pages)),
-        el('td', { class: 'n' }, String(r.fail)),
+        failCell,
         el('td', { class: 'n' }, String(r.fixable)),
-        el('td', { class: 'problems' }, r.error ?? (r.problems.slice(0, 3).join('; ') || 'None found automatically')),
+        el(
+          'td',
+          { class: 'problems' },
+          r.error ??
+            (r.after
+              ? r.after.failed.slice(0, 3).join('; ') || 'Nothing left that software can find'
+              : r.problems.slice(0, 3).join('; ') || 'None found automatically'),
+        ),
         el('td', {}, open),
       );
     }),

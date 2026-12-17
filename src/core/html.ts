@@ -1,4 +1,5 @@
-import { PDFDict, PDFName } from 'pdf-lib';
+import { PDFDict, PDFName, type PDFRef } from 'pdf-lib';
+import { type FieldInfo, fieldsOf, KIND_LABEL } from './forms';
 import type { McRef, Model, StructNode } from './model';
 import { text } from './model';
 import type { TextIndex } from './text';
@@ -78,6 +79,8 @@ export function announcements(model: Model, idx?: TextIndex): Announcement[] {
     if (CONTAINERS.has(role) || role === 'TR' || role === 'LI' || role === 'TOCI') {
       if (role === 'TR') out.push({ label: 'Row', text: '', depth, page: n.page, mcs: [], node: n });
       if (role === 'BlockQuote') out.push({ label: 'Block quote', text: '', depth, page: n.page, mcs: [], node: n });
+      // A form field: its kind and name, as a screen reader says them.
+      if (role === 'Form') for (const ref of n.objRefs) out.push(fieldAnnouncement(model, ref, depth, n));
       // Loose marked content directly in a container is still read.
       for (const s of n.seq) {
         if (s.kind === 'node') visit(s.node, depth + (role === 'TR' || role === 'BlockQuote' ? 1 : 0));
@@ -123,6 +126,7 @@ export function announcements(model: Model, idx?: TextIndex): Announcement[] {
       });
     else if (role === 'TD') out.push({ ...base, label: 'Cell', text: t });
     else if (role === 'Link') out.push({ ...base, label: 'Link', text: t || linkUri(model, n) || '' });
+    else if (role === 'Form' && n.objRefs.length) for (const ref of n.objRefs) out.push(fieldAnnouncement(model, ref, depth, n));
     else if (role === 'Caption') out.push({ ...base, label: 'Caption', text: t });
     else if (role === 'Note' || role === 'FENote') out.push({ ...base, label: 'Note', text: t });
     else if (t) out.push({ ...base, label: role === 'P' ? 'Text' : role, text: t });
@@ -142,12 +146,42 @@ function linkUri(model: Model, n: StructNode): string | undefined {
   for (const ref of n.objRefs) {
     const a = model.doc.context.lookup(ref);
     if (a instanceof PDFDict) {
+      // What a screen reader falls back to: the link's description, then its address.
+      const contents = text(a, 'Contents');
+      if (contents?.trim()) return contents.trim();
       const action = a.lookupMaybe(PDFName.of('A'), PDFDict);
       const uri = action ? text(action, 'URI') : undefined;
       if (uri) return uri;
     }
   }
   return undefined;
+}
+
+const FIELDS = new WeakMap<Model, Map<PDFDict, FieldInfo>>();
+function widgetFields(model: Model): Map<PDFDict, FieldInfo> {
+  let m = FIELDS.get(model);
+  if (!m) {
+    m = new Map();
+    for (const f of fieldsOf(model)) for (const w of f.widgets) m.set(w.dict, f);
+    FIELDS.set(model, m);
+  }
+  return m;
+}
+
+function fieldAnnouncement(model: Model, ref: PDFRef, depth: number, node: StructNode): Announcement {
+  const w = model.doc.context.lookup(ref);
+  const field = w instanceof PDFDict ? widgetFields(model).get(w) : undefined;
+  const page = node.page;
+  if (!field) return { label: 'Form field', text: '', depth, page, mcs: [], node };
+  return {
+    label: KIND_LABEL[field.kind],
+    text: field.tu ?? '',
+    depth,
+    page,
+    mcs: [],
+    node,
+    problem: field.tu ? undefined : `No name: a screen reader says only “${KIND_LABEL[field.kind].toLowerCase()}”`,
+  };
 }
 
 /** An accessible single-file HTML version of the document. */

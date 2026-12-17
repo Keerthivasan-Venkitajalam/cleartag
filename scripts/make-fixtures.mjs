@@ -1,22 +1,28 @@
 // Builds the test PDFs in tests/fixtures:
 //   untagged.pdf  – pdf-lib, no tags, a standard (unembedded) font, a link, a drawn box
 //   contrast.pdf  – pdf-lib, text in colors above and below the WCAG contrast minimums
+//   untagged-rich.pdf – pdf-lib, no tags, three pages with a running header and page numbers,
+//                   headings, bullet and numbered lists, an image, an inline link and a form field
 //   writer.pdf    – a tagged PDF exported by LibreOffice from tests/fixtures/source.html, with
 //                   deliberate problems (a skipped heading level, an image without alt text)
 // The Typst PDF/UA file (typst-ua.pdf) is copied from Chat2PDF's test output when present.
 //
-//   node scripts/make-fixtures.mjs
+//   node scripts/make-fixtures.mjs            (all)
+//   ONLY=untagged-rich node scripts/make-fixtures.mjs
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { deflateSync } from 'node:zlib';
 import { PDFDocument, PDFName, PDFString, rgb, StandardFonts } from 'pdf-lib';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const OUT = join(ROOT, 'tests', 'fixtures');
+const only = process.env.ONLY?.split(',');
+const want = (name) => !only || only.includes(name);
 
 // ---- untagged.pdf ----
-{
+if (want('untagged')) {
   const doc = await PDFDocument.create({ updateMetadata: false });
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
@@ -43,7 +49,7 @@ const OUT = join(ROOT, 'tests', 'fixtures');
 }
 
 // ---- contrast.pdf: faint text, a near-threshold heading, and good text ----
-{
+if (want('contrast')) {
   const doc = await PDFDocument.create({ updateMetadata: false });
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
@@ -63,11 +69,113 @@ const OUT = join(ROOT, 'tests', 'fixtures');
   console.log('contrast.pdf');
 }
 
+// ---- untagged-rich.pdf: what an untagged report usually has ----
+if (want('untagged-rich')) {
+  const doc = await PDFDocument.create({ updateMetadata: false });
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const bold = await doc.embedFont(StandardFonts.HelveticaBold);
+  const png = await doc.embedPng(chartPng(120, 80));
+  const form = doc.getForm();
+  const body = (page, y, text) => page.drawText(text, { x: 56, y, size: 11, font });
+  for (let p = 0; p < 3; p++) {
+    const page = doc.addPage([595, 842]);
+    page.drawText('City of Example – Annual Report 2026', { x: 56, y: 806, size: 9, font });
+    page.drawLine({ start: { x: 56, y: 800 }, end: { x: 539, y: 800 }, thickness: 0.5 });
+    page.drawText(`Page ${p + 1} of 3`, { x: 270, y: 30, size: 9, font });
+    if (p === 0) {
+      page.drawText('Annual Report', { x: 56, y: 740, size: 26, font: bold });
+      page.drawText('1. Summary', { x: 56, y: 700, size: 16, font: bold });
+      body(page, 676, 'The city completed forty projects this year, on time and within budget.');
+      body(page, 662, 'Spending on parks rose, while energy costs fell for the second year.');
+      page.drawText('Highlights', { x: 56, y: 630, size: 11, font: bold });
+      body(page, 612, '• New library branch opened in March');
+      body(page, 596, '• Bus routes extended to the east side');
+      body(page, 580, '• Online permits for all building work');
+      page.drawImage(png, { x: 56, y: 420, width: 240, height: 140 });
+      body(page, 404, 'Figure 1: Spending by department, 2026.');
+      body(page, 380, 'Read the full budget at budget.example.org before the council meeting.');
+      // The link covers only the address, inside the line.
+      const link = doc.context.obj({
+        Type: 'Annot',
+        Subtype: 'Link',
+        Rect: [
+          56 + font.widthOfTextAtSize('Read the full budget at ', 11),
+          377,
+          56 + font.widthOfTextAtSize('Read the full budget at budget.example.org', 11),
+          390,
+        ],
+        Border: [0, 0, 0],
+        A: { Type: 'Action', S: 'URI', URI: PDFString.of('https://budget.example.org') },
+      });
+      page.node.set(PDFName.of('Annots'), doc.context.obj([doc.context.register(link)]));
+    } else if (p === 1) {
+      page.drawText('2. Projects', { x: 56, y: 740, size: 16, font: bold });
+      body(page, 716, 'Projects were chosen in three steps:');
+      body(page, 698, '1. Residents proposed ideas online.');
+      body(page, 682, '2. A panel scored each idea for cost and reach.');
+      body(page, 666, '3. The council voted on the final list.');
+      page.drawText('2.1 Parks', { x: 56, y: 630, size: 13, font: bold });
+      body(page, 610, 'Six parks were renovated, with new play areas and lighting.');
+    } else {
+      page.drawText('3. Feedback', { x: 56, y: 740, size: 16, font: bold });
+      body(page, 716, 'Tell us what you think of this report.');
+      page.drawText('Your email', { x: 56, y: 690, size: 11, font });
+      const field = form.createTextField('email_address');
+      field.addToPage(page, { x: 130, y: 684, width: 200, height: 18, font });
+    }
+  }
+  writeFileSync(join(OUT, 'untagged-rich.pdf'), await doc.save({ useObjectStreams: false }));
+  console.log('untagged-rich.pdf');
+}
+
+/** A small bar chart as a PNG (RGB, no filtering), so the fixture has a real picture. */
+function chartPng(w, h) {
+  const rows = [];
+  const bars = [0.4, 0.7, 0.55, 0.9];
+  for (let y = 0; y < h; y++) {
+    const row = [0];
+    for (let x = 0; x < w; x++) {
+      const bar = Math.floor(x / (w / bars.length));
+      const inBar = x % (w / bars.length) > 4 && x % (w / bars.length) < w / bars.length - 4 && h - y < bars[bar] * h;
+      row.push(...(inBar ? [40, 90, 160] : [245, 247, 250]));
+    }
+    rows.push(...row);
+  }
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = (buf) => {
+    let c = 0xffffffff;
+    for (const b of buf) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const td = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+    const c = Buffer.alloc(4);
+    c.writeUInt32BE(crc(td));
+    return Buffer.concat([len, td, c]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(Buffer.from(rows))),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
 // ---- writer.pdf (LibreOffice) ----
 const soffice = ['C:/Program Files/LibreOffice/program/soffice.exe', '/usr/bin/soffice', '/Applications/LibreOffice.app/Contents/MacOS/soffice'].find((p) =>
   existsSync(p),
 );
-if (soffice) {
+if (soffice && want('writer')) {
   const tmp = mkdtempSync(join(tmpdir(), 'cleartag-'));
   const html = join(tmp, 'writer.html');
   writeFileSync(html, readFileSync(join(OUT, 'source.html')));
@@ -75,11 +183,11 @@ if (soffice) {
   execFileSync(soffice, ['--headless', '--convert-to', filter, '--outdir', tmp, html], { stdio: 'ignore', timeout: 120_000 });
   renameSync(join(tmp, 'writer.pdf'), join(OUT, 'writer.pdf'));
   console.log('writer.pdf');
-} else console.log('LibreOffice not found: writer.pdf not rebuilt');
+} else if (want('writer')) console.log('LibreOffice not found: writer.pdf not rebuilt');
 
 // ---- typst-ua.pdf ----
 const typst = resolve(ROOT, '..', 'Chat2pdf', 'out', 'studio-light.pdf');
-if (existsSync(typst)) {
+if (existsSync(typst) && want('typst')) {
   copyFileSync(typst, join(OUT, 'typst-ua.pdf'));
   console.log('typst-ua.pdf');
 }

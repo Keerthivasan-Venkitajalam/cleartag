@@ -1,5 +1,6 @@
 import { PDFArray, PDFBool, PDFDict, PDFHexString, PDFName, PDFNumber, type PDFObject, PDFRef, PDFString } from 'pdf-lib';
 import { type FixId, headingStyleProblems } from './checks';
+import { fieldsOf, setFieldNames } from './forms';
 import { type McText, type Model, nodeKey, nodeText, type StructNode, text, xmpOf } from './model';
 
 // Repairs that change only structure and metadata objects, never the drawn content, so the
@@ -16,6 +17,8 @@ export interface FixInput {
   mcText?: McText;
   /** Edits made by hand in the tag editor, by element key (see nodeKey). */
   edits?: Map<string, TagEdit>;
+  /** Names (tooltips) for form fields, by fully qualified field name. */
+  fieldNames?: Map<string, string>;
 }
 
 export interface TagEdit {
@@ -89,6 +92,10 @@ export async function applyFixes(model: Model, input: FixInput): Promise<FixResu
       n++;
     }
     if (n) applied.push(`Alternative text added to ${n} element${n > 1 ? 's' : ''}`);
+  }
+  if (f.has('field-names') && input.fieldNames?.size) {
+    const n = setFieldNames(fieldsOf(model), input.fieldNames);
+    if (n) applied.push(`Name given to ${n} form field${n > 1 ? 's' : ''}`);
   }
   if (f.has('link-contents')) {
     const n = describeLinks(model);

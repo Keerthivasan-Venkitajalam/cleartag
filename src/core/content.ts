@@ -3,7 +3,7 @@
 // MCID) or an artifact, and which MCIDs a page uses. That is what PDF/UA's first and most
 // failed requirement is about: all real content tagged, everything else marked as artifact.
 
-export type Token =
+export type Token = (
   | { kind: 'num'; value: number }
   | { kind: 'name'; value: string }
   | { kind: 'str' }
@@ -13,17 +13,26 @@ export type Token =
   | { kind: 'dictStart' }
   | { kind: 'dictEnd' }
   | { kind: 'bool' }
-  | { kind: 'null' };
+  | { kind: 'null' }
+) & {
+  /** Byte offsets of the token in the stream: [start, end). */
+  start: number;
+  end: number;
+};
+
+type Bare = Token extends infer T ? (T extends Token ? Omit<T, 'start' | 'end'> : never) : never;
 
 const WS = new Set([0x00, 0x09, 0x0a, 0x0c, 0x0d, 0x20]);
 const DELIM = new Set([0x28, 0x29, 0x3c, 0x3e, 0x5b, 0x5d, 0x7b, 0x7d, 0x2f, 0x25]);
 
-/** Tokens of a content stream. Inline image data (BI … ID … EI) is skipped as one 'op' token "BI". */
+/** Tokens of a content stream. Inline image data (BI … ID … EI) is one 'op' token "BI" spanning it all. */
 export function* tokenize(data: Uint8Array): Generator<Token> {
   let i = 0;
   const n = data.length;
+  const at = (t: Bare, start: number) => ({ ...t, start, end: i }) as Token;
   while (i < n) {
     const c = data[i];
+    const s0 = i;
     if (WS.has(c)) {
       i++;
       continue;
@@ -37,8 +46,9 @@ export function* tokenize(data: Uint8Array): Generator<Token> {
       // /Name
       let j = i + 1;
       while (j < n && !WS.has(data[j]) && !DELIM.has(data[j])) j++;
-      yield { kind: 'name', value: decodeName(data, i + 1, j) };
+      const value = decodeName(data, i + 1, j);
       i = j;
+      yield at({ kind: 'name', value }, s0);
       continue;
     }
     if (c === 0x28) {
@@ -54,34 +64,35 @@ export function* tokenize(data: Uint8Array): Generator<Token> {
           i++;
         }
       }
-      yield { kind: 'str' };
+      i = Math.min(i, n);
+      yield at({ kind: 'str' }, s0);
       continue;
     }
     if (c === 0x3c) {
       if (data[i + 1] === 0x3c) {
         i += 2;
-        yield { kind: 'dictStart' };
+        yield at({ kind: 'dictStart' }, s0);
         continue;
       }
       // <hex string>
       while (i < n && data[i] !== 0x3e) i++;
-      i++;
-      yield { kind: 'str' };
+      i = Math.min(i + 1, n);
+      yield at({ kind: 'str' }, s0);
       continue;
     }
     if (c === 0x3e) {
       i += data[i + 1] === 0x3e ? 2 : 1;
-      yield { kind: 'dictEnd' };
+      yield at({ kind: 'dictEnd' }, s0);
       continue;
     }
     if (c === 0x5b) {
       i++;
-      yield { kind: 'arrayStart' };
+      yield at({ kind: 'arrayStart' }, s0);
       continue;
     }
     if (c === 0x5d) {
       i++;
-      yield { kind: 'arrayEnd' };
+      yield at({ kind: 'arrayEnd' }, s0);
       continue;
     }
     if (c === 0x7b || c === 0x7d) {
@@ -98,18 +109,17 @@ export function* tokenize(data: Uint8Array): Generator<Token> {
     const word = latin1(data, i, j);
     i = j;
     if (/^[+-]?(\d+\.?\d*|\.\d+)$/.test(word)) {
-      yield { kind: 'num', value: Number(word) };
+      yield at({ kind: 'num', value: Number(word) }, s0);
     } else if (word === 'true' || word === 'false') {
-      yield { kind: 'bool' };
+      yield at({ kind: 'bool' }, s0);
     } else if (word === 'null') {
-      yield { kind: 'null' };
+      yield at({ kind: 'null' }, s0);
     } else if (word === 'BI') {
       // Inline image: skip the dictionary and the binary data up to a whitespace-delimited EI.
-      const id = findInlineImageData(data, i);
-      i = id;
-      yield { kind: 'op', value: 'BI' };
+      i = findInlineImageData(data, i);
+      yield at({ kind: 'op', value: 'BI' }, s0);
     } else {
-      yield { kind: 'op', value: word };
+      yield at({ kind: 'op', value: word }, s0);
     }
   }
 }

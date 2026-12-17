@@ -1,7 +1,7 @@
 import { defineConfig } from 'wxt';
 
 // The Chrome Web Store rejects descriptions over 132 characters.
-const DESCRIPTION = 'Check and fix PDF accessibility (PDF/UA, WCAG) and hear what a screen reader reads. Private: nothing is uploaded.';
+const DESCRIPTION = 'Check, tag and fix PDF accessibility (PDF/UA, WCAG 2.1) and hear what a screen reader reads. Private: nothing is uploaded.';
 if (DESCRIPTION.length > 132) throw new Error(`Description is ${DESCRIPTION.length} characters; the store allows 132.`);
 
 // https://wxt.dev/api/config.html
@@ -21,6 +21,8 @@ export default defineConfig({
       permissions: ['activeTab', 'storage'],
       content_security_policy: manifestVersion === 3 ? { extension_pages: csp } : (csp as never),
       action: { default_title: 'Check this PDF' },
+      // Opening ClearTag from the keyboard, for people who do not use a mouse.
+      commands: { _execute_action: { suggested_key: { default: 'Alt+Shift+K' }, description: 'Check the PDF in this tab' } },
       icons: { 16: 'icon/16.png', 32: 'icon/32.png', 48: 'icon/48.png', 128: 'icon/128.png' },
       ...(browser === 'firefox'
         ? {

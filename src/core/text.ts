@@ -44,6 +44,7 @@ interface Item {
   str?: string;
   type?: string;
   id?: string;
+  tag?: string;
   transform?: number[];
   width?: number;
   height?: number;
@@ -60,14 +61,18 @@ export async function indexText(pdf: PDFDocumentProxy, onPage?: (done: number, t
     const loose: PageText['loose'] = [];
     const runs: TextRun[] = [];
     const stack: Array<number | undefined> = [];
+    // Inside an artifact: decoration, neither tagged nor missing tags.
+    const artifact: boolean[] = [];
     for (const raw of content.items as Item[]) {
       if (raw.type === 'beginMarkedContentProps' || raw.type === 'beginMarkedContent') {
         const m = raw.id ? /_mc(\d+)$/.exec(raw.id) : null;
         stack.push(m ? Number(m[1]) : undefined);
+        artifact.push(raw.tag === 'Artifact');
         continue;
       }
       if (raw.type === 'endMarkedContent') {
         stack.pop();
+        artifact.pop();
         continue;
       }
       if (raw.str === undefined || !raw.transform) continue;
@@ -79,16 +84,15 @@ export async function indexText(pdf: PDFDocumentProxy, onPage?: (done: number, t
         }
       const [a, b, c, d, e, f] = raw.transform;
       const size = Math.hypot(c, d) || Math.hypot(a, b);
-      if (raw.str.trim() && (raw.width ?? 0) > 0)
-        runs.push({ str: raw.str, box: { x0: e, y0: f - size * 0.22, x1: e + (raw.width ?? 0), y1: f + size * 0.9 }, size, mcid });
+      if (raw.str.trim() && (raw.width ?? 0) > 0) runs.push({ str: raw.str, box: runBox(raw.transform, raw.width ?? 0, size), size, mcid });
       if (mcid === undefined) {
-        if (raw.str.trim() || raw.hasEOL) loose.push({ str: raw.str, x: e, y: f, size, eol: !!raw.hasEOL });
+        if ((raw.str.trim() || raw.hasEOL) && !artifact.includes(true)) loose.push({ str: raw.str, x: e, y: f, size, eol: !!raw.hasEOL });
         continue;
       }
       const info = byMcid.get(mcid) ?? { text: '' };
       info.text += raw.str + (raw.hasEOL ? ' ' : '');
       if (raw.str.trim()) {
-        const box = { x0: e, y0: f - size * 0.22, x1: e + (raw.width ?? 0), y1: f + size * 0.9 };
+        const box = runBox(raw.transform, raw.width ?? 0, size);
         info.box = info.box
           ? { x0: Math.min(info.box.x0, box.x0), y0: Math.min(info.box.y0, box.y0), x1: Math.max(info.box.x1, box.x1), y1: Math.max(info.box.y1, box.y1) }
           : box;
@@ -101,4 +105,26 @@ export async function indexText(pdf: PDFDocumentProxy, onPage?: (done: number, t
     onPage?.(i, pdf.numPages);
   }
   return { pages, get: (page, mcid) => pages[page]?.byMcid.get(mcid)?.text };
+}
+
+/**
+ * The box of a text run in user space, from pdf.js's transform: the run's rectangle along its own
+ * direction (from descender to ascender), so text set at an angle gets a box around it too.
+ */
+export function runBox(m: number[], width: number, size: number): Box {
+  const [a, b, c, d, e, f] = m;
+  if (Math.abs(b) < 1e-6 && Math.abs(c) < 1e-6 && a > 0) return { x0: e, y0: f - size * 0.22, x1: e + width, y1: f + size * 0.9 };
+  const ux = a / (Math.hypot(a, b) || 1);
+  const uy = b / (Math.hypot(a, b) || 1);
+  const vx = c / (Math.hypot(c, d) || 1);
+  const vy = d / (Math.hypot(c, d) || 1);
+  const pts = [
+    [0, -0.22],
+    [width, -0.22],
+    [0, 0.9],
+    [width, 0.9],
+  ].map(([x, y]) => [e + ux * x + vx * y * size, f + uy * x + vy * y * size]);
+  const xs = pts.map((p) => p[0]);
+  const ys = pts.map((p) => p[1]);
+  return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
 }

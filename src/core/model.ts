@@ -310,7 +310,7 @@ function attrName(doc: PDFDocument, dict: PDFDict, key: string, any = false): st
 }
 
 /** Decoded content streams of a page (one /Contents stream or an array of them). */
-function pageContents(page: PDFDict): Uint8Array[] {
+export function pageContents(page: PDFDict): Uint8Array[] {
   const c = page.lookup(PDFName.of('Contents'));
   const out: Uint8Array[] = [];
   const add = (s: PDFObject | undefined) => {
@@ -322,7 +322,7 @@ function pageContents(page: PDFDict): Uint8Array[] {
   return out;
 }
 
-function joinStreams(parts: Uint8Array[]): Uint8Array {
+export function joinStreams(parts: Uint8Array[]): Uint8Array {
   if (parts.length === 1) return parts[0];
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length + 1, 0));
   let at = 0;
@@ -344,7 +344,7 @@ export function decodeStream(s: PDFObject | undefined): Uint8Array | undefined {
   return undefined;
 }
 
-function resourcesOf(doc: PDFDocument, res: PDFDict | undefined, seen = new Set<PDFDict>()): Resources {
+export function resourcesOf(doc: PDFDocument, res: PDFDict | undefined, seen = new Set<PDFDict>()): Resources {
   const xobjects = res?.lookupMaybe(PDFName.of('XObject'), PDFDict);
   const props = res?.lookupMaybe(PDFName.of('Properties'), PDFDict);
   const cache = new Map<string, XObjectInfo | undefined>();

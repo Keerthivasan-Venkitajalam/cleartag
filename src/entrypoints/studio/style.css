@@ -1153,3 +1153,37 @@ button:disabled {
   opacity: 0.4;
   cursor: not-allowed;
 }
+
+/* ---------- automatic tagging ---------- */
+.cta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 10px 0 0;
+  font-size: 13.5px;
+  color: var(--muted);
+}
+.auto-card {
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+  background: var(--accent-soft);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  margin-bottom: 8px;
+}
+.auto-card p {
+  margin: 0 0 4px;
+}
+.auto-card .cta {
+  margin-top: 8px;
+}
+.auto-card.done {
+  background: var(--raised);
+  border-color: var(--border);
+}
+.fix-form input[data-field] {
+  width: 100%;
+}
+.batch-table td.n s {
+  color: var(--muted);
+}

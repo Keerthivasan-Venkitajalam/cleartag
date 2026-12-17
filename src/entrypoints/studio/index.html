@@ -47,7 +47,8 @@
             <li><b>Private.</b> Runs in your browser. Safe for student records, health and legal files.</li>
             <li><b>Standards.</b> Checks from the Matterhorn Protocol (PDF/UA-1) and WCAG 2.1, each linked to its requirement.</li>
             <li><b>Measured.</b> Text contrast from the rendered page, reading order drawn on it, and what a screen reader says.</li>
-            <li><b>Fixes.</b> Tags, headings, tables, links, alt text, bookmarks and metadata. Plus a WCAG conformance report.</li>
+            <li><b>Tags untagged PDFs.</b> Headings, lists, figures, links and form fields from the layout, with headers and page numbers as artifacts. Pages look exactly the same.</li>
+            <li><b>Fixes.</b> Headings, tables, links, alt text, field names, bookmarks, language and metadata, one file or a whole folder at once. Plus a WCAG conformance report.</li>
           </ul>
           <p class="deadline" id="deadline"></p>
         </div>
@@ -67,8 +68,10 @@
             <p class="meta" id="batch-meta" aria-live="polite"></p>
           </div>
           <div class="batch-actions">
-            <button type="button" class="ghost" id="batch-csv" disabled>Download CSV</button>
-            <button type="button" class="primary" id="batch-report" disabled>Download triage report</button>
+            <button type="button" class="ghost" id="batch-csv" disabled>CSV</button>
+            <button type="button" class="ghost" id="batch-report" disabled>Triage report</button>
+            <button type="button" class="primary" id="batch-fix" disabled>Fix all</button>
+            <button type="button" class="primary" id="batch-zip" hidden>Download fixed files (.zip)</button>
           </div>
         </div>
         <div class="batch-legend" id="batch-legend"></div>

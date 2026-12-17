@@ -118,6 +118,34 @@ const rebuilt = readFileSync(htmlPath, 'utf8');
 const bodyStart = rebuilt.slice(rebuilt.indexOf('<main>'), rebuilt.indexOf('<main>') + 160).replace(/\s+/g, ' ');
 check(rebuilt.includes('<h1>Quarterly Budget Report</h1>'), `untagged PDF rebuilt as HTML with a real heading (${bodyStart})`);
 
+// ---- automatic tagging, then the fixes, on an untagged report ----
+await page.setInputFiles('#file', join(FIX, 'untagged-rich.pdf'));
+await page.waitForFunction(() => document.querySelector('#summary')?.textContent?.includes('not tagged'), null, { timeout: 30_000 });
+await page.click('#summary .cta button');
+await page.waitForFunction(() => document.querySelector('#summary')?.textContent?.includes('· tagged'), null, { timeout: 60_000 });
+const read = (await page.textContent('#reader-list')).replace(/\s+/g, ' ');
+check(
+  read.includes('Heading level 1Annual Report') && read.includes('List, 3 items') && read.includes('Text field'),
+  'automatic tags give headings, lists and form fields',
+);
+check(!read.includes('Page 1 of 3'), 'page numbers are artifacts, not read out');
+await page.waitForSelector('.box', { timeout: 15_000 }).catch(() => {});
+check((await page.locator('.box').count()) >= 8, 'the new reading order is drawn on the page');
+await page.screenshot({ path: join(OUT, 'e2e-autotag.png') });
+await page.click('#tab-fix');
+check((await page.inputValue('#pane-fix input[data-field]')) === 'Your email', 'form field named from the label beside it');
+check((await page.textContent('#pane-fix')).includes('Detected from the text: English'), 'language detected from the text');
+await page.fill('#pane-fix textarea', 'Bar chart of spending by department');
+await page.click('#pane-fix button[type=submit]');
+await page.waitForFunction(() => document.querySelector('#summary')?.textContent?.includes('Fixed copy'), null, { timeout: 30_000 });
+const tagged = await page.textContent('#summary');
+check(/1 failed/.test(tagged), `only unembedded fonts are left (${tagged.replace(/\s+/g, ' ').slice(0, 100)})`);
+const [taggedPdf] = await Promise.all([page.waitForEvent('download'), page.click('text=Download the fixed PDF')]);
+const taggedPath = join(OUT, 'e2e-autotagged.pdf');
+await taggedPdf.saveAs(taggedPath);
+const taggedBytes = readFileSync(taggedPath);
+check(taggedBytes.includes('/StructTreeRoot') && taggedBytes.includes('/ParentTree'), `tagged PDF downloads (${taggedBytes.length} bytes)`);
+
 // ---- tag editor and conformance report, on the tagged PDF ----
 await page.setInputFiles('#file', join(FIX, 'writer.pdf'));
 await page.waitForFunction(() => document.querySelector('#summary')?.textContent?.includes('4 failed'), null, { timeout: 30_000 });
@@ -159,7 +187,7 @@ await page.setInputFiles(
 );
 await page.waitForFunction(() => document.querySelector('#batch-title')?.textContent === '4 PDFs checked', null, { timeout: 60_000 });
 check((await page.locator('#batch-rows tr').count()) === 4, 'batch view lists every file');
-check((await page.locator('#batch-rows tr').first().textContent()).includes('Rebuild'), 'files that need the most work come first');
+check((await page.locator('#batch-rows tr').first().textContent()).includes('Needs work'), 'files that need the most work come first');
 const [csv] = await Promise.all([page.waitForEvent('download'), page.click('#batch-csv')]);
 const csvPath = join(OUT, 'e2e-triage.csv');
 await csv.saveAs(csvPath);
@@ -169,6 +197,18 @@ await page.locator('#batch-rows button', { hasText: 'Open' }).last().click();
 await page.waitForSelector('#work:not([hidden])', { timeout: 30_000 });
 await page.click('#back-to-batch');
 check(await page.isVisible('#batch'), 'a file opened from the list leads back to the list');
+await page.click('#batch-fix');
+await page.waitForSelector('#batch-zip:not([hidden])', { timeout: 120_000 });
+const fixedMeta = await page.textContent('#batch-meta');
+check(/→/.test(await page.textContent('#batch-rows')), `fix all shows before and after (${fixedMeta.slice(0, 80)})`);
+const [zipFile] = await Promise.all([page.waitForEvent('download'), page.click('#batch-zip')]);
+const zipPath = join(OUT, 'e2e-fixed.zip');
+await zipFile.saveAs(zipPath);
+const zipBytes = readFileSync(zipPath);
+check(
+  zipBytes.subarray(0, 2).toString() === 'PK' && zipBytes.includes('untagged-accessible.pdf') && zipBytes.includes('pdf-accessibility-triage.csv'),
+  `fixed files download as one ZIP (${zipBytes.length} bytes)`,
+);
 
 check(errors.length === 0, `no page errors (${errors.slice(0, 3).join('; ') || 'none'})`);
 check(external.length === 0, `nothing loaded from other hosts (${external.slice(0, 3).join(', ') || 'none'})`);

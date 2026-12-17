@@ -21,6 +21,8 @@ export interface BatchRow {
   error?: string;
   /** Rough effort: what is left once ClearTag's fixes are applied. */
   effort: 'Ready' | 'Quick fixes' | 'Needs work' | 'Rebuild' | 'Unreadable';
+  /** After "Fix all": what is still failing, and what was changed. */
+  after?: { fail: number; failed: string[]; applied: string[]; autoTagged: boolean };
 }
 
 /** Failed checks that mean going back to the source document. */
@@ -32,7 +34,8 @@ export function batchRow(name: string, size: number, a: Audit): BatchRow {
   const fixable = failed.filter((c) => c.fix).length;
   const heavy = failed.filter((c) => HEAVY.has(c.id));
   const effort: BatchRow['effort'] =
-    !a.tagged || failed.some((c) => c.id === 'scanned' || c.id === 'encrypted')
+    // Untagged files with real text can be tagged here, then reviewed: work, not a rebuild.
+    failed.some((c) => c.id === 'scanned' || c.id === 'encrypted')
       ? 'Rebuild'
       : heavy.length || failed.length - fixable > 0
         ? 'Needs work'
@@ -86,10 +89,29 @@ export function toCsv(rows: BatchRow[]): string {
     'Warnings',
     'Needs a person',
     'Failed checks',
+    'Failed after fixes',
+    'Still failing',
+    'Changes made',
     'Error',
   ];
   const lines = sortRows(rows).map((r) =>
-    [r.name, r.effort, r.pages, r.tagged ? 'yes' : 'no', r.passed, r.automated, r.fail, r.fixable, r.warn, r.review, r.problems.join('; '), r.error ?? '']
+    [
+      r.name,
+      r.effort,
+      r.pages,
+      r.tagged ? 'yes' : 'no',
+      r.passed,
+      r.automated,
+      r.fail,
+      r.fixable,
+      r.warn,
+      r.review,
+      r.problems.join('; '),
+      r.after ? r.after.fail : '',
+      r.after ? r.after.failed.join('; ') : '',
+      r.after ? r.after.applied.join('; ') : '',
+      r.error ?? '',
+    ]
       .map(csvCell)
       .join(','),
   );
@@ -119,14 +141,14 @@ table{border-collapse:collapse;width:100%}th,td{border-bottom:1px solid #d8dee4;
 <main>
 <h1>PDF accessibility triage</h1>
 <p class="meta">${rows.length} files · ${date} · ClearTag ${esc(version)} · checked on this computer</p>
-<p>${count('Rebuild')} need rebuilding from the source, ${count('Needs work')} need work, ${count('Quick fixes')} need only fixes ClearTag can make, ${count('Ready')} passed every automated check${count('Unreadable') ? `, ${count('Unreadable')} could not be read` : ''}. Every file still needs the manual review items.</p>
+<p>${count('Rebuild')} need rebuilding from the source (scanned or encrypted), ${count('Needs work')} need work, ${count('Quick fixes')} need only fixes ClearTag can make, ${count('Ready')} passed every automated check${count('Unreadable') ? `, ${count('Unreadable')} could not be read` : ''}. Every file still needs the manual review items.</p>
 <table>
-<thead><tr><th scope="col">File</th><th scope="col">Effort</th><th scope="col">Pages</th><th scope="col">Tagged</th><th scope="col">Failed</th><th scope="col">Fixable here</th><th scope="col">Failed checks</th></tr></thead>
+<thead><tr><th scope="col">File</th><th scope="col">Effort</th><th scope="col">Pages</th><th scope="col">Tagged</th><th scope="col">Failed</th><th scope="col">Fixable here</th><th scope="col">Failed checks</th>${rows.some((r) => r.after) ? '<th scope="col">After fixes</th>' : ''}</tr></thead>
 <tbody>
 ${sorted
   .map(
     (r) =>
-      `<tr><th scope="row">${esc(r.name)}</th><td>${r.effort}</td><td class="n">${r.pages}</td><td>${r.tagged ? 'yes' : 'no'}</td><td class="n">${r.fail}</td><td class="n">${r.fixable}</td><td>${esc(r.error ?? r.problems.join('; '))}</td></tr>`,
+      `<tr><th scope="row">${esc(r.name)}</th><td>${r.effort}</td><td class="n">${r.pages}</td><td>${r.tagged ? 'yes' : 'no'}</td><td class="n">${r.fail}</td><td class="n">${r.fixable}</td><td>${esc(r.error ?? r.problems.join('; '))}</td>${rows.some((x) => x.after) ? `<td>${r.after ? `${r.after.fail} failed${r.after.failed.length ? `: ${esc(r.after.failed.join('; '))}` : ''}` : ''}</td>` : ''}</tr>`,
   )
   .join('\n')}
 </tbody>

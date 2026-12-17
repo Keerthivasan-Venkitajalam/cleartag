@@ -1,0 +1,885 @@
+import { PDFArray, PDFBool, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, type PDFObject, PDFRef, PDFString } from 'pdf-lib';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
+import { emptyScan, IDENTITY, type Matrix, multiply, type Resources, scanContent, tokenize, type Token, unitBox } from './content';
+import { joinStreams, pageContents, resourcesOf } from './model';
+import { type Box, runBox } from './text';
+
+// Tags an untagged PDF on this computer. Every drawing operation in the page content is wrapped,
+// without changing a single byte of what it draws, in a marked-content sequence: text gets an
+// MCID and a tag in a new structure tree, everything else (lines, fills, backgrounds, running
+// headers, footers and page numbers) is marked as an artifact. Headings come from type size and
+// weight, lists from their bullets and numbers, figures from the images, and links and form fields
+// are attached to the tree with their annotations.
+//
+// It runs in two passes. The first wraps each piece of text in a numbered sequence and lets
+// pdf.js (which decodes every font encoding properly) say what each one reads and where it sits.
+// The second decides the structure from that and writes the final tags into the untouched file.
+
+export type OpenPdf = (bytes: Uint8Array) => Promise<PDFDocumentProxy>;
+
+export interface AutoTagSummary {
+  pages: number;
+  headings: number;
+  paragraphs: number;
+  lists: number;
+  listItems: number;
+  figures: number;
+  links: number;
+  fields: number;
+  artifacts: number;
+  /** Running headers, footers and page numbers recognised as such. */
+  pagination: number;
+}
+
+export interface AutoTagResult {
+  bytes: Uint8Array;
+  summary: AutoTagSummary;
+  /** One line per kind of change, for the list of applied fixes. */
+  applied: string[];
+}
+
+// ---------- finding what to wrap ----------
+
+// 'strip': an old MCID with no tree to belong to (left from a tagged original), to be made plain.
+type TargetKind = 'text' | 'image' | 'form' | 'path' | 'strip';
+
+/** One drawing operation (or path object) that gets a marked-content sequence. */
+export interface Target {
+  kind: TargetKind;
+  /** Byte range in the decoded content stream, operands included. */
+  start: number;
+  end: number;
+  bold?: boolean;
+  /** Where an image (or a form's images) lands, in user space. */
+  box?: Box;
+  /** A form XObject that shows text. */
+  formText?: boolean;
+}
+
+export type FontLookup = (resourceName: string) => { bold: boolean } | undefined;
+
+const SHOW = new Set(['Tj', 'TJ', "'", '"']);
+const CONSTRUCT = new Set(['m', 'l', 'c', 'v', 'y', 're', 'h']);
+const PAINT_PATH = new Set(['S', 's', 'f', 'F', 'f*', 'B', 'B*', 'b', 'b*']);
+
+/**
+ * The operations of a content stream that need tagging, in drawing order. Anything already
+ * inside an artifact or an MCID sequence is left alone.
+ */
+export function findTargets(data: Uint8Array, res: Resources, fonts: FontLookup = () => undefined): Target[] {
+  const out: Target[] = [];
+  let ctm: Matrix = IDENTITY;
+  let font = '';
+  const saved: Array<{ ctm: Matrix; font: string }> = [];
+  const mc: Array<'plain' | 'skip'> = [];
+  const operands: Token[] = [];
+  let pathStart = -1;
+  const blocked = () => mc.includes('skip');
+  for (const t of tokenize(data)) {
+    if (t.kind !== 'op') {
+      operands.push(t);
+      continue;
+    }
+    const op = t.value;
+    const s = operands.length ? operands[0].start : t.start;
+    if (op === 'q') saved.push({ ctm, font });
+    else if (op === 'Q') {
+      const st = saved.pop();
+      if (st) ({ ctm, font } = st);
+    } else if (op === 'cm') {
+      const m = operands.filter((o) => o.kind === 'num').map((o) => (o as { value: number }).value);
+      if (m.length === 6) ctm = multiply(m as Matrix, ctm);
+    } else if (op === 'Tf') {
+      const name = operands.find((o) => o.kind === 'name') as { value: string } | undefined;
+      if (name) font = name.value;
+    } else if (op === 'BMC') {
+      const tag = operands.find((o) => o.kind === 'name') as { value: string } | undefined;
+      mc.push(tag?.value === 'Artifact' ? 'skip' : 'plain');
+    } else if (op === 'BDC') {
+      const tag = operands.find((o) => o.kind === 'name') as { value: string } | undefined;
+      const names = operands.filter((o) => o.kind === 'name') as Array<{ value: string }>;
+      const hasMcid =
+        operands.some((o, k) => o.kind === 'name' && o.value === 'MCID' && operands[k + 1]?.kind === 'num') ||
+        (names.length >= 2 && operands.at(-1)?.kind === 'name' && res.propertyMcid(names[1].value) !== undefined);
+      if (tag?.value === 'Artifact') mc.push('skip');
+      else {
+        // The document has no structure tree, so an MCID here belongs to nothing: make the sequence
+        // plain, and tag what it contains like everything else.
+        if (hasMcid && !blocked()) out.push({ kind: 'strip', start: s, end: t.end });
+        mc.push('plain');
+      }
+    } else if (op === 'EMC') mc.pop();
+    else if (SHOW.has(op)) {
+      if (!blocked()) out.push({ kind: 'text', start: s, end: t.end, bold: fonts(font)?.bold });
+    } else if (CONSTRUCT.has(op)) {
+      if (pathStart < 0) pathStart = s;
+    } else if (op === 'n') pathStart = -1;
+    else if (PAINT_PATH.has(op)) {
+      if (!blocked()) out.push({ kind: 'path', start: pathStart >= 0 ? pathStart : s, end: t.end });
+      pathStart = -1;
+    } else if (op === 'sh') {
+      if (!blocked()) out.push({ kind: 'path', start: s, end: t.end });
+    } else if (op === 'BI') {
+      if (!blocked()) out.push({ kind: 'image', start: t.start, end: t.end, box: unitBox(ctm) });
+    } else if (op === 'Do') {
+      const name = [...operands].reverse().find((o) => o.kind === 'name') as { value: string } | undefined;
+      const x = name ? res.xobject(name.value) : undefined;
+      if (x && !blocked()) {
+        if (x.subtype === 'Image') out.push({ kind: 'image', start: s, end: t.end, box: unitBox(ctm) });
+        else if (x.subtype === 'Form' && x.content) {
+          const inner = scanContent(x.content, x.resources, emptyScan(), 'none', 1, multiply(x.matrix ?? IDENTITY, ctm));
+          const boxes = inner.imageBoxes;
+          const box = boxes.length ? boxes.reduce<Box>((a, b) => union(a, b), boxes[0]) : undefined;
+          out.push({ kind: 'form', start: s, end: t.end, formText: inner.textOps > 0, box });
+        } else out.push({ kind: 'path', start: s, end: t.end });
+      }
+    }
+    operands.length = 0;
+  }
+  return out;
+}
+
+/**
+ * Inserts text at byte offsets, or replaces [at, to) with it. At the same offset, a sequence that
+ * closes (EMC) goes before one that opens, since one operation can end exactly where the next begins.
+ */
+export function insertAt(data: Uint8Array, inserts: Array<{ at: number; text: string; to?: number }>): Uint8Array {
+  const enc = new TextEncoder();
+  const parts: Uint8Array[] = [];
+  let from = 0;
+  let size = 0;
+  const closes = (t: string) => (t.trimStart().startsWith('EMC') ? 0 : 1);
+  const sorted = inserts.map((x, k) => ({ ...x, k })).sort((a, b) => a.at - b.at || closes(a.text) - closes(b.text) || a.k - b.k);
+  for (const ins of sorted) {
+    const chunk = data.subarray(from, Math.max(from, ins.at));
+    const add = enc.encode(ins.text);
+    parts.push(chunk, add);
+    size += chunk.length + add.length;
+    from = Math.max(from, ins.to ?? ins.at);
+  }
+  parts.push(data.subarray(from));
+  size += data.length - from;
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
+
+// ---------- reading the first pass ----------
+
+interface Unit {
+  target: number;
+  text: string;
+  box: Box;
+  size: number;
+  bold: boolean;
+  /** Set at an angle (a side stamp, a rotated table header): never a heading, never joined to level text. */
+  rotated: boolean;
+}
+
+interface PassOneItem {
+  str?: string;
+  type?: string;
+  id?: string;
+  transform?: number[];
+  width?: number;
+  hasEOL?: boolean;
+}
+
+async function readUnits(pdf: PDFDocumentProxy, pageIndex: number, targets: Target[]) {
+  const page = await pdf.getPage(pageIndex + 1);
+  const view = page.view;
+  const content = await page.getTextContent({ includeMarkedContent: true } as never);
+  const found = new Map<number, { text: string; box?: Box; size: number; rotated: boolean }>();
+  const stack: Array<number | undefined> = [];
+  for (const raw of content.items as PassOneItem[]) {
+    if (raw.type === 'beginMarkedContentProps' || raw.type === 'beginMarkedContent') {
+      const m = raw.id ? /_mc(\d+)$/.exec(raw.id) : null;
+      stack.push(m ? Number(m[1]) : undefined);
+      continue;
+    }
+    if (raw.type === 'endMarkedContent') {
+      stack.pop();
+      continue;
+    }
+    if (raw.str === undefined || !raw.transform) continue;
+    const id = [...stack].reverse().find((v) => v !== undefined);
+    if (id === undefined) continue;
+    const [a, b, c, d] = raw.transform;
+    const size = Math.hypot(c, d) || Math.hypot(a, b);
+    const info = found.get(id) ?? { text: '', size: 0, rotated: false };
+    info.text += raw.str + (raw.hasEOL ? ' ' : '');
+    if (raw.str.trim()) {
+      const rotated = Math.abs(b) > Math.abs(a) * 0.2 || a <= 0;
+      if (rotated) info.rotated = true;
+      const box = runBox(raw.transform, raw.width ?? 0, size);
+      info.box = info.box ? union(info.box, box) : box;
+      info.size = Math.max(info.size, size);
+    }
+    found.set(id, info);
+  }
+  page.cleanup();
+  const units: Unit[] = [];
+  for (const [k, t] of targets.entries()) {
+    if (t.kind !== 'text' && !(t.kind === 'form' && t.formText)) continue;
+    const f = found.get(k);
+    if (!f?.box || !f.text.trim()) continue;
+    units.push({ target: k, text: f.text.replace(/\s+/g, ' '), box: f.box, size: f.size, bold: !!t.bold, rotated: f.rotated });
+  }
+  return { units, view: { x0: view[0], y0: view[1], x1: view[2], y1: view[3] } };
+}
+
+// ---------- deciding the structure ----------
+
+interface Line {
+  units: Unit[];
+  box: Box;
+  size: number;
+  rotated: boolean;
+}
+
+export interface Block {
+  page: number;
+  lines: Line[];
+  units: Unit[];
+  box: Box;
+  size: number;
+  text: string;
+  bold: boolean;
+  rotated: boolean;
+  list: boolean;
+  /** A numbered line in capitals ("IV. METHODOLOGY"), the way many journals set section titles. */
+  caps: boolean;
+  role: 'P' | 'H1' | 'H2' | 'H3' | 'H4' | 'H5' | 'H6' | 'LI';
+  artifact?: 'Header' | 'Footer';
+}
+
+/** A list marker at the start of a line: a bullet glyph, or a number or letter with . or ). */
+export const LIST_MARKER = /^\s*(?:[•◦▪▫‣⁃●○■□►▸➢✓✔–—−]\s*|[-*]\s+|\(?(?:\d{1,3}|[a-z]|[ivx]{1,5})[.)]\s+|\(?(?:[A-Z]|[IVX]{1,5})\)\s+)/;
+const MARKER_ONLY = /^\s*(?:[•◦▪▫‣⁃●○■□►▸➢✓✔–—−\-*]|\(?(?:\d{1,3}|[a-zA-Z]|[ivxIVX]{1,5})[.)])\s*$/;
+const CAPS_HEADING = /^(?:[IVXLC]{1,6}|[A-Z]|\d{1,2}(?:\.\d{1,2})*)\.?\s+[\p{Lu}\d][\p{Lu}\d\s\-–—:&,/()']{2,}$/u;
+const PAGE_NUMBER = /^\s*(?:page|p\.|seite|página|pagina)?\s*[-–]?\s*\d{1,4}\s*[-–]?\s*(?:(?:of|\/|de|von|sur)\s*\d{1,4})?\s*$/i;
+
+const union = (a: Box, b: Box): Box => ({ x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) });
+const height = (b: Box) => b.y1 - b.y0;
+
+function joinText(units: Unit[]): string {
+  let s = '';
+  let prev: Unit | undefined;
+  for (const u of units) {
+    if (prev) {
+      const gap = u.box.x0 - prev.box.x1;
+      const newLine = Math.abs(u.box.y0 - prev.box.y0) > prev.size * 0.5;
+      if ((newLine || gap > prev.size * 0.15) && !s.endsWith(' ') && !u.text.startsWith(' ')) s += ' ';
+    }
+    s += u.text;
+    prev = u;
+  }
+  return s.replace(/\s+/g, ' ').trim();
+}
+
+/** Groups a page's text, in drawing order, into lines and then blocks (paragraphs, headings, list items). */
+export function groupBlocks(page: number, units: Unit[]): Block[] {
+  const lines: Line[] = [];
+  for (const u of units) {
+    const last = lines.at(-1);
+    if (last) {
+      const overlap = Math.min(last.box.y1, u.box.y1) - Math.max(last.box.y0, u.box.y0);
+      const sameLine = last.rotated === u.rotated && !u.rotated && overlap >= 0.5 * Math.min(height(last.box), height(u.box)) && u.box.x0 >= last.box.x0 - 1;
+      if (sameLine) {
+        last.units.push(u);
+        last.box = union(last.box, u.box);
+        if (u.text.trim().length > 1) last.size = Math.max(last.size, u.size);
+        continue;
+      }
+    }
+    lines.push({ units: [u], box: u.box, size: u.size, rotated: u.rotated });
+  }
+  const blocks: Array<Block & { gap?: number }> = [];
+  for (const line of lines) {
+    const text = joinText(line.units);
+    const caps = !line.rotated && text.length <= 80 && CAPS_HEADING.test(text);
+    const marker = !line.rotated && !caps && (LIST_MARKER.test(text) || MARKER_ONLY.test(line.units[0].text));
+    const b = blocks.at(-1);
+    if (b && !marker && !caps && !b.caps && !line.rotated && !b.rotated) {
+      const last = b.lines.at(-1)!;
+      const gap = last.box.y0 - line.box.y1;
+      const similar = Math.abs(line.size - b.size) <= 0.12 * b.size;
+      const below = line.box.y1 <= last.box.y1 + 0.2 * b.size;
+      const overlapsX = line.box.x0 < b.box.x1 && line.box.x1 > b.box.x0;
+      const limit = b.gap !== undefined ? b.gap + 0.25 * b.size : 0.75 * b.size;
+      if (similar && below && overlapsX && gap <= limit && gap > -0.5 * b.size) {
+        b.lines.push(line);
+        b.units.push(...line.units);
+        b.box = union(b.box, line.box);
+        b.gap ??= gap;
+        continue;
+      }
+    }
+    blocks.push({
+      page,
+      lines: [line],
+      units: [...line.units],
+      box: line.box,
+      size: line.size,
+      text: '',
+      bold: false,
+      rotated: line.rotated,
+      caps,
+      list: marker,
+      role: marker ? 'LI' : 'P',
+    });
+  }
+  for (const b of blocks) {
+    b.text = joinText(b.units);
+    const letters = b.units.filter((u) => /\p{L}/u.test(u.text));
+    b.bold = letters.length > 0 && letters.every((u) => u.bold);
+  }
+  return blocks;
+}
+
+/** Headings from size and weight, and running headers and footers, across the whole document. */
+export function classify(pages: Array<{ blocks: Block[]; view: Box }>): void {
+  // Body size: the size most characters are set in.
+  const weight = new Map<number, number>();
+  for (const p of pages) for (const b of p.blocks) for (const u of b.units) weight.set(round(u.size), (weight.get(round(u.size)) ?? 0) + u.text.length);
+  const body = [...weight].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 11;
+
+  // Running headers and footers: in the top or bottom band, the same text (numbers aside) on many pages.
+  const n = pages.length;
+  const key = (t: string) => t.replace(/\d+/g, '#').replace(/\s+/g, ' ').trim().toLowerCase();
+  const seen = new Map<string, Set<number>>();
+  const band = (b: Block, view: Box) => {
+    const h = view.y1 - view.y0;
+    if (b.lines.length > 2) return undefined;
+    if (b.box.y0 >= view.y1 - h * 0.085) return 'Header' as const;
+    if (b.box.y1 <= view.y0 + h * 0.085) return 'Footer' as const;
+    return undefined;
+  };
+  for (const [i, p] of pages.entries())
+    for (const b of p.blocks) if (band(b, p.view)) (seen.get(key(b.text)) ?? seen.set(key(b.text), new Set()).get(key(b.text))!).add(i);
+  const need = Math.max(2, Math.ceil(n * 0.4));
+  for (const p of pages)
+    for (const b of p.blocks) {
+      const where = band(b, p.view);
+      if (!where) continue;
+      if (PAGE_NUMBER.test(b.text) || (n >= 2 && (seen.get(key(b.text))?.size ?? 0) >= need)) b.artifact = where;
+    }
+
+  const content = pages.flatMap((p) => p.blocks).filter((b) => !b.artifact);
+  const letters = (b: Block) => /\p{L}/u.test(b.text);
+  // Headings are short, level, and do not read like a finished sentence.
+  const headingLike = (b: Block) => !b.rotated && letters(b) && b.lines.length <= 3 && b.text.length <= 200 && !(b.text.length > 80 && /[.!?]$/.test(b.text));
+  const big = content.filter((b) => b.size >= body * 1.15 && headingLike(b));
+  const sizes = [...new Set(big.map((b) => round(b.size)))].sort((a, b) => b - a).slice(0, 6);
+  for (const b of big) {
+    const level = Math.min(6, sizes.indexOf(round(b.size)) + 1);
+    if (level > 0) b.role = `H${level}` as Block['role'];
+  }
+  // Bold lines at body size, on their own, read as the lowest heading level, unless bold is the body style.
+  // Numbered titles in capitals count too, whatever the weight.
+  const plain = content.filter((b) => !b.role.startsWith('H'));
+  const boldShare = plain.filter((b) => b.bold).length / Math.max(1, plain.length);
+  {
+    const level = Math.min(6, sizes.length + 1);
+    for (const [k, b] of content.entries()) {
+      const emphasis = b.caps || (b.bold && boldShare < 0.3);
+      if (b.role !== 'P' || !emphasis || b.lines.length !== 1 || !headingLike(b)) continue;
+      if (Math.abs(b.size - body) > body * 0.1 || b.text.length > 90 || /[.,;:]$/.test(b.text)) continue;
+      // A heading introduces something.
+      const next = content[k + 1];
+      if (!next || next.page !== b.page) continue;
+      b.role = `H${level}` as Block['role'];
+    }
+  }
+  // No skipped levels: a heading is at most one level below the one before it, and the first is H1.
+  let prev = 0;
+  for (const b of content) {
+    if (!b.role.startsWith('H')) continue;
+    const level = Math.min(Number(b.role.slice(1)), prev + 1);
+    b.role = `H${level}` as Block['role'];
+    prev = level;
+  }
+}
+
+const round = (size: number) => Math.round(size * 2) / 2;
+
+// ---------- the whole thing ----------
+
+interface PagePlan {
+  targets: Target[];
+  data: Uint8Array;
+  blocks: Block[];
+  view: Box;
+}
+
+/** An old MCID sequence opener, replaced by a plain one (its EMC stays). */
+const STRIP = (t: Target) => ({ at: t.start, to: t.end, text: '\n/Span BMC\n' });
+
+/** Tags an untagged PDF. Throws if it is already tagged or can not be read. */
+export async function autoTag(bytes: Uint8Array, open: OpenPdf, onProgress?: (message: string, fraction: number) => void): Promise<AutoTagResult> {
+  const load = () => PDFDocument.load(bytes, { updateMetadata: false, throwOnInvalidObject: false });
+  const first = await load();
+  if (first.isEncrypted) throw new Error('Encrypted PDFs can not be tagged here.');
+  if (first.catalog.has(PDFName.of('StructTreeRoot'))) throw new Error('This PDF already has tags.');
+
+  // Pass one: number every piece of text.
+  onProgress?.('Finding the text…', 0.05);
+  const plans: PagePlan[] = [];
+  for (const page of first.getPages()) {
+    const parts = pageContents(page.node);
+    const data = parts.length ? joinStreams(parts) : new Uint8Array();
+    const res = page.node.Resources();
+    const targets = findTargets(data, resourcesOf(first, res), fontLookup(res));
+    const inserts: Array<{ at: number; text: string }> = [];
+    for (const [k, t] of targets.entries())
+      if (t.kind === 'strip') inserts.push(STRIP(t));
+      else if (t.kind === 'text' || (t.kind === 'form' && t.formText))
+        inserts.push({ at: t.start, text: `\n/Span <</MCID ${k}>> BDC\n` }, { at: t.end, text: '\nEMC\n' });
+    if (parts.length) page.node.set(PDFName.of('Contents'), first.context.register(first.context.flateStream(insertAt(data, inserts))));
+    plans.push({ targets, data, blocks: [], view: { x0: 0, y0: 0, x1: page.getWidth(), y1: page.getHeight() } });
+  }
+  first.catalog.set(PDFName.of('MarkInfo'), first.context.obj({ Marked: true }));
+  const pdf = await open(await first.save({ useObjectStreams: false }));
+  try {
+    for (const [i, plan] of plans.entries()) {
+      onProgress?.(`Reading page ${i + 1} of ${plans.length}…`, 0.1 + 0.6 * (i / plans.length));
+      const { units, view } = await readUnits(pdf, i, plan.targets);
+      plan.view = view;
+      plan.blocks = groupBlocks(i, units);
+    }
+  } finally {
+    await pdf.destroy();
+  }
+  onProgress?.('Deciding headings, lists and figures…', 0.75);
+  classify(plans);
+
+  // Pass two: write the tags into a fresh copy of the original.
+  const doc = await load();
+  const ctx = doc.context;
+  const pageNodes = doc.getPages();
+  const summary: AutoTagSummary = {
+    pages: plans.length,
+    headings: 0,
+    paragraphs: 0,
+    lists: 0,
+    listItems: 0,
+    figures: 0,
+    links: 0,
+    fields: 0,
+    artifacts: 0,
+    pagination: 0,
+  };
+  const rootRef = ctx.nextRef();
+  const docRef = ctx.nextRef();
+  const docKids: PDFRef[] = [];
+  const parentTree: Array<[number, PDFObject]> = [];
+  let nextKey = plans.length;
+  const oldContents = new Set<string>();
+
+  const elem = (type: string, parent: PDFRef, page: PDFRef | undefined, extra: Record<string, PDFObject> = {}) => {
+    const ref = ctx.nextRef();
+    const dict = ctx.obj({ Type: 'StructElem', S: type, P: parent }) as PDFDict;
+    if (page) dict.set(PDFName.of('Pg'), page);
+    for (const [k, v] of Object.entries(extra)) dict.set(PDFName.of(k), v);
+    dict.set(PDFName.of('K'), ctx.obj([]));
+    ctx.assign(ref, dict);
+    return { ref, dict, kids: dict.get(PDFName.of('K')) as PDFArray };
+  };
+
+  for (const [i, plan] of plans.entries()) {
+    onProgress?.(`Tagging page ${i + 1} of ${plans.length}…`, 0.8 + 0.18 * (i / plans.length));
+    const page = pageNodes[i];
+    const pageRef = page.ref;
+    const contentsObj = page.node.get(PDFName.of('Contents'));
+    if (contentsObj instanceof PDFRef) oldContents.add(contentsObj.toString());
+    const arr = page.node.lookup(PDFName.of('Contents'));
+    if (arr instanceof PDFArray) for (const r of arr.asArray()) if (r instanceof PDFRef) oldContents.add(r.toString());
+
+    const pageMcids: PDFRef[] = [];
+    const inserts: Array<{ at: number; text: string }> = [];
+    const wrap = (t: Target, tag: string, owner: PDFRef) => {
+      const mcid = pageMcids.length;
+      pageMcids.push(owner);
+      inserts.push({ at: t.start, text: `\n/${tag} <</MCID ${mcid}>> BDC\n` }, { at: t.end, text: '\nEMC\n' });
+      return mcid;
+    };
+    const artifact = (t: Target, kind?: 'Header' | 'Footer') => {
+      summary.artifacts++;
+      inserts.push(
+        { at: t.start, text: kind ? `\n/Artifact <</Type /Pagination /Subtype /${kind}>> BDC\n` : '\n/Artifact BMC\n' },
+        { at: t.end, text: '\nEMC\n' },
+      );
+    };
+
+    // Annotations: links take the text under them; fields and others get their own element.
+    const annots = annotsOf(doc, page.node);
+    const links = annots.filter((a) => a.subtype === 'Link');
+    // A piece of text mostly under a link belongs to it. A link over part of a piece (a citation
+    // inside a line) follows that piece, with the words under it as its description.
+    const linkOf = new Map<number, AnnotInfo>();
+    const after = new Map<number, AnnotInfo[]>();
+    const contentUnits = plan.blocks.filter((b) => !b.artifact).flatMap((b) => b.units);
+    for (const l of links) {
+      if (!l.rect) continue;
+      let best: { u: Unit; area: number } | undefined;
+      let covers = false;
+      for (const u of contentUnits) {
+        const ox = Math.min(u.box.x1, l.rect.x1 + 1) - Math.max(u.box.x0, l.rect.x0 - 1);
+        const oy = Math.min(u.box.y1, l.rect.y1 + 1) - Math.max(u.box.y0, l.rect.y0 - 1);
+        if (ox <= 0 || oy <= 0) continue;
+        const w = u.box.x1 - u.box.x0 || 1;
+        if (ox / w >= 0.6 && !linkOf.has(u.target)) {
+          linkOf.set(u.target, l);
+          covers = true;
+        } else if (!best || ox * oy > best.area) best = { u, area: ox * oy };
+      }
+      if (!covers && best) {
+        (after.get(best.u.target) ?? after.set(best.u.target, []).get(best.u.target)!).push(l);
+        const u = best.u;
+        const w = u.box.x1 - u.box.x0 || 1;
+        const from = snapToWord(u.text, charAt(u.text, (l.rect.x0 - u.box.x0) / w));
+        const to = snapToWord(u.text, charAt(u.text, (l.rect.x1 - u.box.x0) / w));
+        l.text = u.text.slice(from, Math.max(from, to)).replace(/^[\s([]+|[\s,.;)\]]+$/g, '');
+      }
+    }
+
+    const attach = (a: AnnotInfo, e: { ref: PDFRef; kids: PDFArray }) => {
+      const key = nextKey++;
+      a.attached = true;
+      a.dict.set(PDFName.of('StructParent'), PDFNumber.of(key));
+      e.kids.push(ctx.obj({ Type: 'OBJR', Obj: a.ref, Pg: pageRef }));
+      parentTree.push([key, e.ref]);
+    };
+    const writeUnits = (units: Unit[], host: { ref: PDFRef; kids: PDFArray }, tag: string) => {
+      let open: { link: AnnotInfo; el: ReturnType<typeof elem> } | undefined;
+      for (const u of units) {
+        const l = linkOf.get(u.target);
+        if (l && open?.link !== l) {
+          const el = elem('Link', host.ref, pageRef);
+          host.kids.push(el.ref);
+          open = { link: l, el };
+          attach(l, el);
+        }
+        if (l && open) {
+          l.text = `${l.text ?? ''} ${u.text}`;
+          open.el.kids.push(PDFNumber.of(wrap(plan.targets[u.target], 'Link', open.el.ref)));
+        } else {
+          open = undefined;
+          host.kids.push(PDFNumber.of(wrap(plan.targets[u.target], tag, host.ref)));
+        }
+        for (const a of after.get(u.target) ?? []) {
+          const el = elem('Link', host.ref, pageRef);
+          host.kids.push(el.ref);
+          attach(a, el);
+        }
+      }
+    };
+
+    // Elements of the page in drawing order: blocks by their first piece, figures where they are drawn.
+    type Item = { at: number; top: number; block?: Block; figure?: Target };
+    const items: Item[] = [];
+    const used = new Set<number>();
+    for (const b of plan.blocks) {
+      for (const u of b.units) used.add(u.target);
+      if (b.artifact) {
+        summary.pagination++;
+        for (const u of b.units) artifact(plan.targets[u.target], b.artifact);
+        continue;
+      }
+      items.push({ at: b.units[0].target, top: b.box.y1, block: b });
+    }
+    const pageArea = (plan.view.x1 - plan.view.x0) * (plan.view.y1 - plan.view.y0);
+    const hasText = plan.blocks.length > 0;
+    for (const [k, t] of plan.targets.entries()) {
+      if (used.has(k)) continue;
+      if (t.kind === 'strip') inserts.push(STRIP(t));
+      else if ((t.kind === 'image' || t.kind === 'form') && t.box && isFigure(t.box, plan.view, pageArea, hasText))
+        items.push({ at: k, top: t.box.y1, figure: t });
+      else artifact(t);
+    }
+    items.sort((a, b) => a.at - b.at);
+
+    let list: { ref: PDFRef; kids: PDFArray } | undefined;
+    const placed: Array<{ ref: PDFRef; top: number }> = [];
+    for (const item of items) {
+      if (item.figure) {
+        list = undefined;
+        const b = item.figure.box!;
+        const fig = elem('Figure', docRef, pageRef, {
+          A: ctx.obj({ O: 'Layout', BBox: [b.x0, b.y0, b.x1, b.y1].map((v) => Math.round(v * 100) / 100) }),
+        });
+        fig.kids.push(PDFNumber.of(wrap(item.figure, 'Figure', fig.ref)));
+        docKids.push(fig.ref);
+        placed.push({ ref: fig.ref, top: item.top });
+        summary.figures++;
+        continue;
+      }
+      const b = item.block!;
+      if (b.role === 'LI') {
+        if (!list) {
+          const l = elem('L', docRef, undefined);
+          docKids.push(l.ref);
+          placed.push({ ref: l.ref, top: item.top });
+          list = l;
+          summary.lists++;
+        }
+        const li = elem('LI', list.ref, undefined);
+        list.kids.push(li.ref);
+        summary.listItems++;
+        let units = b.units;
+        if (units.length > 1 && MARKER_ONLY.test(units[0].text)) {
+          const lbl = elem('Lbl', li.ref, pageRef);
+          li.kids.push(lbl.ref);
+          lbl.kids.push(PDFNumber.of(wrap(plan.targets[units[0].target], 'Lbl', lbl.ref)));
+          units = units.slice(1);
+        }
+        const body = elem('LBody', li.ref, pageRef);
+        li.kids.push(body.ref);
+        writeUnits(units, body, 'LBody');
+        continue;
+      }
+      list = undefined;
+      const e = elem(b.role, docRef, pageRef);
+      docKids.push(e.ref);
+      placed.push({ ref: e.ref, top: item.top });
+      if (b.role === 'P') summary.paragraphs++;
+      else summary.headings++;
+      writeUnits(b.units, e, b.role);
+    }
+
+    // Annotations not reached through text: links without visible text, fields, notes.
+    for (const a of annots) {
+      if (a.subtype === 'Popup' || a.attached) continue;
+      const type = a.subtype === 'Link' ? 'Link' : a.subtype === 'Widget' ? 'Form' : 'Annot';
+      const e = elem(type, docRef, pageRef);
+      attach(a, e);
+      const top = a.rect?.y1 ?? 0;
+      // Place it after the last element that starts above it.
+      let at = docKids.length;
+      const firstOfPage = docKids.length - placed.length;
+      for (let k = placed.length - 1; k >= 0; k--)
+        if (placed[k].top >= top) {
+          at = firstOfPage + k + 1;
+          break;
+        } else if (k === 0) at = firstOfPage;
+      docKids.splice(at, 0, e.ref);
+      placed.splice(at - firstOfPage, 0, { ref: e.ref, top });
+    }
+    for (const a of annots) {
+      if (a.subtype === 'Link') {
+        summary.links++;
+        if (!a.hasContents) {
+          const d = a.text?.replace(/\s+/g, ' ').trim() || a.uri || a.dest || 'Link';
+          if (d) a.dict.set(PDFName.of('Contents'), PDFHexString.fromText(d.slice(0, 300)));
+        }
+      }
+      if (a.subtype === 'Widget') summary.fields++;
+    }
+    if (annots.some((a) => a.subtype !== 'Popup')) page.node.set(PDFName.of('Tabs'), PDFName.of('S'));
+
+    const data = insertAt(plan.data, inserts);
+    if (plan.data.length || inserts.length) page.node.set(PDFName.of('Contents'), ctx.register(ctx.flateStream(data)));
+    if (pageMcids.length) {
+      page.node.set(PDFName.of('StructParents'), PDFNumber.of(i));
+      parentTree.push([i, ctx.obj(pageMcids)]);
+    }
+  }
+
+  // The old content streams are no longer used by any page.
+  for (const r of oldContents) {
+    const [num, gen] = r.split(' ').map(Number);
+    ctx.delete(PDFRef.of(num, gen));
+  }
+
+  parentTree.sort((a, b) => a[0] - b[0]);
+  const nums = ctx.obj([]) as PDFArray;
+  for (const [k, v] of parentTree) {
+    nums.push(PDFNumber.of(k));
+    nums.push(v);
+  }
+  ctx.assign(docRef, ctx.obj({ Type: 'StructElem', S: 'Document', P: rootRef, K: docKids }));
+  ctx.assign(
+    rootRef,
+    ctx.obj({
+      Type: 'StructTreeRoot',
+      K: docRef,
+      ParentTree: ctx.register(ctx.obj({ Nums: nums })),
+      ParentTreeNextKey: nextKey,
+    }),
+  );
+  doc.catalog.set(PDFName.of('StructTreeRoot'), rootRef);
+  const mi = doc.catalog.lookupMaybe(PDFName.of('MarkInfo'), PDFDict) ?? ctx.obj({});
+  mi.set(PDFName.of('Marked'), PDFBool.True);
+  doc.catalog.set(PDFName.of('MarkInfo'), mi);
+  onProgress?.('Saving…', 0.99);
+  const out = await doc.save({ useObjectStreams: false });
+
+  const s = summary;
+  const applied = [
+    `Tags added automatically: ${[
+      s.headings && plural(s.headings, 'heading'),
+      s.paragraphs && plural(s.paragraphs, 'paragraph'),
+      s.lists && `${plural(s.lists, 'list')} (${plural(s.listItems, 'item')})`,
+      s.figures && plural(s.figures, 'figure'),
+      s.links && plural(s.links, 'link'),
+      s.fields && plural(s.fields, 'form field'),
+    ]
+      .filter(Boolean)
+      .join(', ')}`,
+    `${plural(s.artifacts, 'decoration')} marked as artifacts${s.pagination ? `, including ${plural(s.pagination, 'running header, footer or page number', 'running headers, footers or page numbers')}` : ''}`,
+  ];
+  return { bytes: out, summary, applied };
+}
+
+/** Rough relative glyph widths, to find which character sits at a fraction of a run's width. */
+const glyphWidth = (c: string) => (/[ijlI.,;:'!|]/.test(c) ? 0.28 : /[ftr ()[\]-]/.test(c) ? 0.36 : /[mwMW]/.test(c) ? 0.85 : /[A-Z0-9]/.test(c) ? 0.64 : 0.55);
+
+function charAt(text: string, fraction: number): number {
+  const total = [...text].reduce((n, c) => n + glyphWidth(c), 0);
+  let acc = 0;
+  for (let i = 0; i < text.length; i++) {
+    const w = glyphWidth(text[i]);
+    if (acc + w / 2 >= fraction * total) return i;
+    acc += w;
+  }
+  return text.length;
+}
+
+/** The word boundary nearest to a (fractional) character position. */
+function snapToWord(text: string, at: number): number {
+  const i = Math.max(0, Math.min(text.length, Math.round(at)));
+  const boundary = (k: number) => k <= 0 || k >= text.length || text[k - 1] === ' ' || text[k] === ' ';
+  for (let d = 0; d < text.length; d++) {
+    if (boundary(i - d)) return Math.max(0, i - d);
+    if (boundary(i + d)) return Math.min(text.length, i + d);
+  }
+  return i;
+}
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+function isFigure(b: Box, view: Box, pageArea: number, pageHasText: boolean): boolean {
+  const w = b.x1 - b.x0;
+  const h = b.y1 - b.y0;
+  if (w < 6 || h < 6 || w * h < 100) return false;
+  // Off the page.
+  if (b.x1 <= view.x0 || b.x0 >= view.x1 || b.y1 <= view.y0 || b.y0 >= view.y1) return false;
+  // A picture behind the whole page (a background, or the scan under recognised text).
+  const ix = Math.min(b.x1, view.x1) - Math.max(b.x0, view.x0);
+  const iy = Math.min(b.y1, view.y1) - Math.max(b.y0, view.y0);
+  if (pageHasText && (ix * iy) / pageArea > 0.85) return false;
+  return true;
+}
+
+interface AnnotInfo {
+  ref: PDFRef;
+  dict: PDFDict;
+  subtype: string;
+  rect?: Box;
+  hasContents: boolean;
+  uri?: string;
+  /** Where an internal link goes, in words. */
+  dest?: string;
+  /** Text under a link. */
+  text?: string;
+  attached?: boolean;
+}
+
+function annotsOf(doc: PDFDocument, page: PDFDict): AnnotInfo[] {
+  const arr = page.lookup(PDFName.of('Annots'));
+  if (!(arr instanceof PDFArray)) return [];
+  const out: AnnotInfo[] = [];
+  for (let k = 0; k < arr.size(); k++) {
+    let raw = arr.get(k);
+    if (raw instanceof PDFDict) {
+      // An annotation written inline needs its own object to be pointed at from the tree.
+      const ref = doc.context.register(raw);
+      arr.set(k, ref);
+      raw = ref;
+    }
+    if (!(raw instanceof PDFRef)) continue;
+    const dict = doc.context.lookup(raw);
+    if (!(dict instanceof PDFDict)) continue;
+    const sub = dict.get(PDFName.of('Subtype'));
+    const subtype = sub instanceof PDFName ? sub.decodeText() : '';
+    const r = dict.lookupMaybe(PDFName.of('Rect'), PDFArray);
+    const nums = r?.asArray().map((v) => (v instanceof PDFNumber ? v.asNumber() : Number.NaN));
+    const rect =
+      nums && nums.length === 4 && nums.every(Number.isFinite)
+        ? { x0: Math.min(nums[0], nums[2]), y0: Math.min(nums[1], nums[3]), x1: Math.max(nums[0], nums[2]), y1: Math.max(nums[1], nums[3]) }
+        : undefined;
+    const contents = dict.lookup(PDFName.of('Contents'));
+    const hasContents = (contents instanceof PDFString || contents instanceof PDFHexString) && !!contents.decodeText().trim();
+    const action = dict.lookupMaybe(PDFName.of('A'), PDFDict);
+    const uri = action?.lookup(PDFName.of('URI'));
+    const dest = describeDest(doc, dict.lookup(PDFName.of('Dest')) ?? action?.lookup(PDFName.of('D')));
+    out.push({
+      ref: raw,
+      dict,
+      subtype,
+      rect,
+      hasContents,
+      uri: uri instanceof PDFString || uri instanceof PDFHexString ? uri.decodeText() : undefined,
+      dest,
+    });
+  }
+  return out;
+}
+
+/** An internal link target in words: "Section 3", "Reference vaswani2017", "Page 4". */
+export function describeDest(doc: PDFDocument, d: PDFObject | undefined): string | undefined {
+  if (d instanceof PDFArray) {
+    const p = d.get(0);
+    const index = p instanceof PDFRef ? doc.getPages().findIndex((pg) => pg.ref === p || pg.ref.toString() === p.toString()) : -1;
+    return index >= 0 ? `Go to page ${index + 1}` : undefined;
+  }
+  const name = d instanceof PDFName ? d.decodeText() : d instanceof PDFString || d instanceof PDFHexString ? d.decodeText() : undefined;
+  if (!name) return undefined;
+  const m = /^(section|subsection|subsubsection|chapter|figure|table|equation|page|appendix|item|Hfootnote|footnote|cite|algorithm|theorem|lemma)\.(.+)$/i.exec(
+    name,
+  );
+  if (!m) return `Go to ${name}`;
+  const kind = m[1]
+    .toLowerCase()
+    .replace(/^sub+/, '')
+    .replace(/^hfootnote$/, 'footnote');
+  const label = kind === 'cite' ? 'Reference' : kind[0].toUpperCase() + kind.slice(1);
+  return `${label} ${m[2]}`;
+}
+
+/** Which of a page's fonts are bold, by resource name. */
+function fontLookup(res: PDFDict | undefined): FontLookup {
+  const fonts = res?.lookupMaybe(PDFName.of('Font'), PDFDict);
+  const cache = new Map<string, { bold: boolean } | undefined>();
+  return (name) => {
+    if (cache.has(name)) return cache.get(name);
+    const f = fonts?.lookup(PDFName.of(name));
+    let info: { bold: boolean } | undefined;
+    if (f instanceof PDFDict) {
+      const base = f.get(PDFName.of('BaseFont'));
+      const baseName = base instanceof PDFName ? base.decodeText() : '';
+      let desc = f.lookupMaybe(PDFName.of('FontDescriptor'), PDFDict);
+      const desc0 = f.lookupMaybe(PDFName.of('DescendantFonts'), PDFArray)?.lookup(0);
+      if (!desc && desc0 instanceof PDFDict) desc = desc0.lookupMaybe(PDFName.of('FontDescriptor'), PDFDict);
+      const weight = desc?.get(PDFName.of('FontWeight'));
+      const flags = desc?.get(PDFName.of('Flags'));
+      info = {
+        bold:
+          /bold|black|heavy|semibold|demibold|extrabold|demi\b|-medi\b|-bd\b|,bd\b|\bbd\b/i.test(baseName) ||
+          (weight instanceof PDFNumber && weight.asNumber() >= 600) ||
+          (flags instanceof PDFNumber && (flags.asNumber() & (1 << 18)) !== 0),
+      };
+    }
+    cache.set(name, info);
+    return info;
+  };
+}
+
+/** Whether a PDF can be tagged automatically (untagged, readable, with real text). */
+export function canAutoTag(doc: PDFDocument): boolean {
+  return !doc.isEncrypted && !doc.catalog.has(PDFName.of('StructTreeRoot'));
+}
