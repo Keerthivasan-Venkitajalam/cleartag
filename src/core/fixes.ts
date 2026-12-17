@@ -1,6 +1,6 @@
 import { PDFArray, PDFBool, PDFDict, PDFHexString, PDFName, PDFNumber, type PDFObject, PDFRef, PDFString } from 'pdf-lib';
 import { type FixId, headingStyleProblems } from './checks';
-import { type McText, type Model, nodeText, type StructNode, text, xmpOf } from './model';
+import { type McText, type Model, nodeKey, nodeText, type StructNode, text, xmpOf } from './model';
 
 // Repairs that change only structure and metadata objects, never the drawn content, so the
 // pages look exactly as before. Everything a fix can not do safely (tagging untagged content,
@@ -14,7 +14,19 @@ export interface FixInput {
   alts?: Map<StructNode, string>;
   /** Text of marked content, for bookmarks and link descriptions. */
   mcText?: McText;
+  /** Edits made by hand in the tag editor, by element key (see nodeKey). */
+  edits?: Map<string, TagEdit>;
 }
+
+export interface TagEdit {
+  /** New standard structure type. */
+  role?: string;
+  /** Places to move among its siblings: negative is earlier in the reading order. */
+  move?: number;
+}
+
+/** Structure types the tag editor offers. */
+export const EDITABLE_ROLES = ['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'Caption', 'Note', 'BlockQuote', 'Quote', 'Code', 'Figure', 'Formula', 'Span', 'Div'];
 
 export interface FixResult {
   bytes: Uint8Array;
@@ -51,6 +63,11 @@ export async function applyFixes(model: Model, input: FixInput): Promise<FixResu
     applied.push('Marked as a tagged PDF');
   }
 
+  if (input.edits?.size) {
+    const { retagged, moved } = applyEdits(model, input.edits);
+    if (retagged) applied.push(`${retagged} element${retagged > 1 ? 's' : ''} retagged by hand`);
+    if (moved) applied.push(`${moved} element${moved > 1 ? 's' : ''} moved in the reading order`);
+  }
   if (f.has('heading-styles')) {
     const n = remapHeadingStyles(model);
     if (n) applied.push(`${n} heading style${n > 1 ? 's' : ''} mapped to headings`);
@@ -98,6 +115,47 @@ export async function applyFixes(model: Model, input: FixInput): Promise<FixResu
   doc.setModificationDate(new Date());
   const bytes = await doc.save({ useObjectStreams: false, addDefaultPage: false, updateFieldAppearances: false });
   return { bytes, applied };
+}
+
+/** Retags and reorders elements as edited in the tag editor. */
+export function applyEdits(model: Model, edits: Map<string, TagEdit>): { retagged: number; moved: number } {
+  let retagged = 0;
+  let moved = 0;
+  const byKey = new Map(model.all.map((n) => [nodeKey(model, n), n]));
+  for (const [key, edit] of edits) {
+    const node = byKey.get(key);
+    if (!node) continue;
+    if (edit.role && EDITABLE_ROLES.includes(edit.role) && edit.role !== node.role) {
+      node.dict.set(PDFName.of('S'), PDFName.of(edit.role));
+      node.type = edit.role;
+      node.role = edit.role;
+      retagged++;
+    }
+    const steps = Math.trunc(edit.move ?? 0);
+    if (steps && moveNode(model, node, steps)) moved++;
+  }
+  return { retagged, moved };
+}
+
+/** Moves an element `steps` places among its parent's kids (/K), which is its reading order. */
+function moveNode(model: Model, node: StructNode, steps: number): boolean {
+  const ctx = model.doc.context;
+  const owner = node.parent?.dict ?? model.structRoot;
+  if (!owner) return false;
+  const k = owner.get(PDFName.of('K'));
+  const arr = k instanceof PDFRef ? ctx.lookup(k) : k;
+  if (!(arr instanceof PDFArray)) return false;
+  const items = arr.asArray();
+  const at = items.findIndex((o) => (node.ref ? o instanceof PDFRef && o.toString() === node.ref.toString() : o === node.dict));
+  if (at < 0) return false;
+  const to = Math.max(0, Math.min(items.length - 1, at + steps));
+  if (to === at) return false;
+  const [item] = items.splice(at, 1);
+  items.splice(to, 0, item);
+  const next = ctx.obj(items);
+  if (k instanceof PDFRef) ctx.assign(k, next);
+  else owner.set(PDFName.of('K'), next);
+  return true;
 }
 
 /** Maps heading-named styles ("Heading 1" → H1) in the RoleMap, for every element that uses them. */

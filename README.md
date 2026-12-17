@@ -26,8 +26,10 @@ The tools that check them are Windows-only desktop programs, expensive plug-ins,
 ## What it does
 
 - **Checks** the PDF against PDF/UA-1 (ISO 14289-1) requirements that software can decide, as catalogued by the [Matterhorn Protocol](https://pdfa.org/resource/the-matterhorn-protocol/), and related WCAG 2.1 success criteria. Every result names its checkpoint and criterion and links to it.
-- **Shows the reading order** a screen reader will follow, as numbered boxes on the page, and outlines text that is not tagged at all.
+- **Shows the reading order** a screen reader will follow, as numbered boxes on the page (text and images), and outlines text and images that are not tagged at all.
+- **Measures text contrast** from the rendered page, not from the PDF's color operators, so transparency, images behind text and blend modes count. Each text run gets its ratio against WCAG 1.4.3 (4.5:1, or 3:1 for large text). Faint text is outlined on the page with its colors, and text that passes only if it is bold is marked separately.
 - **Screen-reader view.** Lists what a screen reader announces, element by element ("Heading level 2", "Table, 4 rows, 2 columns", "Graphic" with no description), and can read it aloud.
+- **Tag editor.** Select any paragraph, heading or figure in the screen-reader view to retag it (P → H2, a caption, a quote) or move it earlier or later in the reading order.
 - **Fixes in place** what can be fixed without touching the drawn page:
   - title and language;
   - showing the title in the window;
@@ -36,14 +38,20 @@ The tools that check them are Windows-only desktop programs, expensive plug-ins,
   - skipped heading levels;
   - table header scope;
   - link descriptions and tab order;
-  - alternative text for figures and formulas;
+  - alternative text for figures and formulas, with a draft from the browser's on-device model where one is available (Chrome's built-in Prompt API; the image never leaves the computer, and the draft is only ever put in the box for a person to edit);
   - bookmarks made from the headings;
   - the PDF/UA identifier, offered only when nothing that can't be fixed here remains.
 
   Then it checks the fixed copy again and shows before and after.
 - **Exports** an accessible single-file HTML version of the document, built from its tags (or rebuilt from the layout when it has none), and an HTML report that keeps automated results apart from what a person must still review.
+- **Accessibility Conformance Report (draft).** All 50 WCAG 2.1 Level A and AA criteria, each marked Supports, Partially Supports, Does Not Support, Not Applicable or Not Evaluated from the checks: the table procurement offices ask for, with the rows that need a person left plainly open.
+- **Batch triage.** Drop a folder's worth of PDFs to sort them by effort (rebuild, needs work, quick fixes, ready), then download a CSV or an HTML triage report. Hundreds of files take seconds, because only the structure is read.
 
 <img alt="The screen reader tab listing announcements in reading order, with the first item highlighted on the page" src="docs/screen-reader.jpg" width="900">
+
+<img alt="Contrast measured on a course handbook: a faint grey line outlined in orange with its ratio of 2.30 to 1, and a 16 point grey heading marked as enough only if bold" src="docs/contrast.jpg" width="900">
+
+<img alt="Batch triage of seven PDFs sorted by effort: one unreadable, two to rebuild, four needing only quick fixes" src="docs/batch.jpg" width="900">
 
 ### An example
 
@@ -66,11 +74,12 @@ The IRS's own Form W-9 (March 2024) declares PDF/UA-1. ClearTag finds two real p
 | Fonts | Embedded; ToUnicode for composite and Type 3 fonts | 31, 10 | 1.3.1 |
 | Scans | Image-only pages that need OCR | 08 | 1.4.5 |
 | Navigation | Bookmarks in long documents | | 2.4.5 |
-| Needs a person | Reading order, alt text accuracy, contrast, color, header/footer artifacts, link text | 04, 09, 13, 18, 28 | various |
+| Contrast | Every text run measured on the rendered page (first 80 pages) | 04 | 1.4.3 |
+| Needs a person | Reading order, alt text accuracy, color, text on busy backgrounds, header/footer artifacts, link text | 04, 09, 13, 18, 28 | various |
 
 Passing every automated check does not make a document accessible or legally compliant. The Matterhorn Protocol lists 47 failure conditions only a person can judge, and ClearTag keeps those as an explicit "needs a person" list, never counted as passed.
 
-**Not yet:** automatic color-contrast measurement, tagging untagged content, OCR of scanned pages, and comparison against veraPDF across a public corpus. See the [roadmap](#roadmap).
+**Not yet:** tagging untagged content, marking decorations as artifacts, OCR of scanned pages, contrast of non-text graphics (1.4.11), and comparison against veraPDF across a public corpus. See the [roadmap](#roadmap). The on-device alt-text drafts depend on the browser: they need Chrome's built-in model with image input, and the button only appears where the browser offers it (it did not on the machines this release was tested on).
 
 ## Install
 
@@ -84,17 +93,20 @@ The extension asks for `activeTab` (to read the PDF in the current tab when you 
 
 ```
 PDF bytes ──► pdf-lib ──► structure tree, RoleMap, MarkInfo, XMP, annotations, fonts
-          │              └► content-stream scanner: every drawing op inside an MCID, an artifact, or neither
-          └► pdf.js  ──► text and position of every marked-content sequence, page rendering
-                          │
-                 checks ◄─┴─► screen-reader view, reading-order overlay, HTML export
+          │              └► content-stream scanner: every drawing op inside an MCID, an artifact, or neither,
+          │                 and where each image lands (transformation matrix, through form XObjects)
+          └► pdf.js  ──► text and position of every marked-content sequence and text run, page rendering
+                          │        └► off-screen render ──► contrast per text run
+                 checks ◄─┴─► screen-reader view, reading-order overlay, HTML export, conformance report
                    │
                  fixes (structure and metadata objects only) ──► pdf-lib save ──► checked again
 ```
 
 - `src/core/content.ts`: a small PDF content-stream tokenizer. It follows marked content across a page's split streams, into form XObjects and through named property lists.
 - `src/core/model.ts`: builds the structure tree. It resolves roles through the RoleMap and keeps kids in reading order.
-- `src/core/checks.ts`, `fixes.ts`, `html.ts` and `report.ts`: the checks, fixes, screen-reader view and HTML export, and the report.
+- `src/core/checks.ts`, `fixes.ts`, `html.ts` and `report.ts`: the checks, fixes (including the tag editor's), screen-reader view and HTML export, and the report.
+- `src/core/contrast.ts` and `src/ui/contrast.ts`: WCAG contrast math and colour estimation from pixels (anti-aliased edges ignored), and the off-screen rendering.
+- `src/core/acr.ts` and `batch.ts`: the conformance report and batch triage.
 - `src/entrypoints/studio`: the app. It is the same code in the extension and on the website.
 
 ## Develop
@@ -110,12 +122,13 @@ npm run fixtures       # rebuild test PDFs (LibreOffice for the tagged one)
 
 ## Roadmap
 
-1. Color contrast measured from the rendered page, with exact ratios per text run.
-2. A tag editor: retag a selection as a heading, list or table; mark decorations as artifacts; reorder.
-3. OCR for scanned pages, on the device.
-4. A batch mode for a folder of course PDFs, or a Canvas course's files, with one triage report.
+Done in 0.2.0: contrast from the rendered page, a tag editor (retag and reorder), batch triage, the conformance report, and on-device alt-text drafts.
+
+1. Tag editor, part two: draw a box to tag untagged content, mark decorations as artifacts, build lists and tables.
+2. OCR for scanned pages, on the device.
+3. Contrast of non-text graphics (WCAG 1.4.11): chart lines, icons, form borders.
+4. Batch from a Canvas or Moodle course export, with fixes applied in bulk.
 5. Agreement with veraPDF measured on public PDF/UA test corpora, published per release.
-6. Alt-text drafts from an on-device vision model, always shown for a person to edit.
 
 ## License
 

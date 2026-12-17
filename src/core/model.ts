@@ -12,7 +12,7 @@ import {
   PDFStream,
   PDFString,
 } from 'pdf-lib';
-import { type ContentScan, emptyScan, type Resources, scanContent, type XObjectInfo } from './content';
+import { type ContentScan, emptyScan, type Matrix, type Resources, scanContent, type XObjectInfo } from './content';
 
 // The parts of a PDF that accessibility depends on, read with pdf-lib: the structure tree
 // (tags) with roles resolved through the RoleMap, and per page what the content streams paint.
@@ -276,6 +276,11 @@ export function buildModel(doc: PDFDocument): Model {
   return { doc, catalog, pages, structRoot, roleMap, roleProblems, roots, all, fonts: collectFonts(doc, pages) };
 }
 
+/** A stable key for an element: its object number when it has one (kept when the file is saved again). */
+export function nodeKey(model: Model, node: StructNode): string {
+  return node.ref ? `r${node.ref.objectNumber}.${node.ref.generationNumber}` : `i${model.all.indexOf(node)}`;
+}
+
 /** A text string entry (PDF text string: PDFDocEncoding or UTF-16). */
 export function text(dict: PDFDict, key: string): string | undefined {
   const v = dict.lookup(PDFName.of(key));
@@ -355,7 +360,10 @@ function resourcesOf(doc: PDFDocument, res: PDFDict | undefined, seen = new Set<
         else if (subtype === 'Form' && !seen.has(x.dict)) {
           const inner = x.dict.lookupMaybe(PDFName.of('Resources'), PDFDict) ?? res;
           seen.add(x.dict);
-          info = { subtype: 'Form', content: decodeStream(x), resources: resourcesOf(doc, inner, seen) };
+          const m = x.dict.lookupMaybe(PDFName.of('Matrix'), PDFArray);
+          const nums = m ? m.asArray().map((v) => (v instanceof PDFNumber ? v.asNumber() : Number.NaN)) : [];
+          const matrix = nums.length === 6 && nums.every(Number.isFinite) ? (nums as Matrix) : undefined;
+          info = { subtype: 'Form', content: decodeStream(x), resources: resourcesOf(doc, inner, seen), matrix };
         } else info = { subtype: 'Other' };
       }
       cache.set(name, info);

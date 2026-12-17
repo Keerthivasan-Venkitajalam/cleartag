@@ -17,7 +17,8 @@
       </a>
       <p class="tagline">PDF accessibility, checked on your computer</p>
       <div class="top-actions">
-        <button type="button" class="ghost" id="open-another" hidden>Check another PDF</button>
+        <button type="button" class="ghost" id="back-to-batch" hidden>All files</button>
+        <button type="button" class="ghost" id="open-another" hidden>Check other PDFs</button>
         <a class="ghost" href="https://github.com/Keerthivasan-Venkitajalam/cleartag" rel="noopener" target="_blank">Source</a>
       </div>
     </header>
@@ -32,20 +33,21 @@
             leaves your computer.
           </p>
           <label class="drop" id="drop">
-            <input type="file" id="file" accept="application/pdf,.pdf" />
+            <input type="file" id="file" accept="application/pdf,.pdf" multiple />
             <span class="drop-icon" aria-hidden="true">
               <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
                 <path d="M14 3v5h5M12 17v-6M9 14l3-3 3 3" />
               </svg>
             </span>
-            <span class="drop-title">Drop a PDF here, or <u>choose a file</u></span>
-            <span class="drop-sub">Up to a few hundred pages. Nothing is uploaded.</span>
+            <span class="drop-title">Drop PDFs here, or <u>choose files</u></span>
+            <span class="drop-sub">One PDF for the full check, or many to sort a whole course or department by effort. Nothing is uploaded.</span>
           </label>
           <ul class="points">
             <li><b>Private.</b> Runs in your browser. Safe for student records, health and legal files.</li>
             <li><b>Standards.</b> Checks from the Matterhorn Protocol (PDF/UA-1) and WCAG 2.1, each linked to its requirement.</li>
-            <li><b>Fixes.</b> Title, language, headings, table headers, link descriptions, alt text, bookmarks and metadata.</li>
+            <li><b>Measured.</b> Text contrast from the rendered page, reading order drawn on it, and what a screen reader says.</li>
+            <li><b>Fixes.</b> Tags, headings, tables, links, alt text, bookmarks and metadata. Plus a WCAG conformance report.</li>
           </ul>
           <p class="deadline" id="deadline"></p>
         </div>
@@ -55,6 +57,38 @@
       <section id="busy" class="busy" hidden aria-live="polite">
         <div class="spinner" aria-hidden="true"></div>
         <p id="busy-msg">Reading…</p>
+      </section>
+
+      <!-- Many files -->
+      <section id="batch" class="batch" hidden>
+        <div class="batch-head">
+          <div>
+            <h1 id="batch-title">Checking…</h1>
+            <p class="meta" id="batch-meta" aria-live="polite"></p>
+          </div>
+          <div class="batch-actions">
+            <button type="button" class="ghost" id="batch-csv" disabled>Download CSV</button>
+            <button type="button" class="primary" id="batch-report" disabled>Download triage report</button>
+          </div>
+        </div>
+        <div class="batch-legend" id="batch-legend"></div>
+        <div class="table-wrap">
+          <table class="batch-table">
+            <caption class="sr-only">Files, most work first</caption>
+            <thead>
+              <tr>
+                <th scope="col">File</th>
+                <th scope="col">Effort</th>
+                <th scope="col" class="n">Pages</th>
+                <th scope="col" class="n">Failed</th>
+                <th scope="col" class="n">Fixable here</th>
+                <th scope="col">Failed checks</th>
+                <th scope="col"><span class="sr-only">Open</span></th>
+              </tr>
+            </thead>
+            <tbody id="batch-rows"></tbody>
+          </table>
+        </div>
       </section>
 
       <!-- Results -->
@@ -67,13 +101,15 @@
               <button type="button" class="icon" id="next" aria-label="Next page">›</button>
             </div>
             <label class="toggle"><input type="checkbox" id="show-order" checked /> Reading order</label>
-            <label class="toggle"><input type="checkbox" id="show-untagged" checked /> Untagged text</label>
+            <label class="toggle"><input type="checkbox" id="show-untagged" checked /> Untagged</label>
+            <label class="toggle"><input type="checkbox" id="show-contrast" checked /> Low contrast</label>
           </div>
           <div class="viewer" id="viewer"></div>
         </div>
 
         <div class="panel-col">
           <div class="summary" id="summary"></div>
+          <p class="status-line" id="status-line" aria-live="polite" hidden></p>
           <div class="tabs" role="tablist" aria-label="Results">
             <button type="button" role="tab" id="tab-checks" aria-controls="pane-checks" aria-selected="true">Checks</button>
             <button type="button" role="tab" id="tab-reader" aria-controls="pane-reader" aria-selected="false" tabindex="-1">Screen reader</button>

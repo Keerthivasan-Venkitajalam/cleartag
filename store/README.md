@@ -17,7 +17,11 @@ What the Chrome Web Store, Microsoft Edge Add-ons and Firefox Add-ons forms ask 
 > ClearTag checks whether a PDF is accessible to people who use screen readers, and fixes what can be fixed safely, entirely on your computer.
 >
 > • Checks against PDF/UA (ISO 14289-1) requirements that software can decide, as listed in the Matterhorn Protocol, and related WCAG 2.1 criteria. Every result names its requirement and the pages it affects.
-> • Shows the reading order a screen reader follows as numbered boxes on the page, and outlines text that is not tagged at all.
+> • Shows the reading order a screen reader follows as numbered boxes on the page, and outlines text and images that are not tagged at all.
+> • Measures text contrast on the rendered page and shows the exact ratio of every faint line.
+> • Retag and reorder elements in a simple tag editor.
+> • Checks a whole folder of PDFs at once and sorts them by the work each needs.
+> • Drafts an Accessibility Conformance Report (all WCAG 2.1 A and AA criteria) for procurement.
 > • Lists what a screen reader announces, element by element, and can read it aloud.
 > • Fixes the common problems without changing how pages look: title, language, heading levels, heading styles tagged as paragraphs, table header scope, link descriptions, tab order, alternative text for images and formulas, bookmarks and metadata. Then checks the fixed copy again.
 > • Exports an accessible HTML version of the document and a report that keeps automated results apart from what a person must review.
@@ -50,7 +54,7 @@ What the Chrome Web Store, Microsoft Edge Add-ons and Firefox Add-ons forms ask 
 
 ## Images
 
-`docs/store-checks.jpg` and `docs/store-screen-reader.jpg` (1280 × 800). Edge needs PNG: `magick in.jpg out.png`.
+`docs/store-checks.jpg`, `docs/store-screen-reader.jpg`, `docs/store-contrast.jpg` and `docs/store-batch.jpg` (1280 × 800). Edge needs PNG: `magick in.jpg out.png`.
 
 ## Test instructions for reviewers
 

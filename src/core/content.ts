@@ -163,6 +163,42 @@ export interface ContentScan {
   mcids: Set<number>;
   /** MCIDs whose sequence actually draws something (empty BDC…EMC pairs are harmless). */
   painted: Set<number>;
+  /** Where each image is drawn (user space), and the tagged sequence it belongs to. */
+  imageBoxes: ImageBox[];
+}
+
+/** An image's bounding box on the page, in PDF user space. */
+export interface ImageBox {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  mcid?: number;
+  artifact: boolean;
+}
+
+/** A PDF transformation matrix [a b c d e f]. */
+export type Matrix = [number, number, number, number, number, number];
+export const IDENTITY: Matrix = [1, 0, 0, 1, 0, 0];
+
+/** m1 × m2: apply m1 first, then m2 (PDF's row-vector convention). */
+export function multiply(m1: Matrix, m2: Matrix): Matrix {
+  const [a, b, c, d, e, f] = m1;
+  const [A, B, C, D, E, F] = m2;
+  return [a * A + b * C, a * B + b * D, c * A + d * C, c * B + d * D, e * A + f * C + E, e * B + f * D + F];
+}
+
+/** The unit square under a matrix: where an image lands. */
+export function unitBox(m: Matrix): { x0: number; y0: number; x1: number; y1: number } {
+  const pts = [
+    [0, 0],
+    [1, 0],
+    [0, 1],
+    [1, 1],
+  ].map(([x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]);
+  const xs = pts.map((p) => p[0]);
+  const ys = pts.map((p) => p[1]);
+  return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
 }
 
 export interface XObjectInfo {
@@ -171,6 +207,8 @@ export interface XObjectInfo {
   content?: Uint8Array;
   /** This form's own resources. */
   resources?: Resources;
+  /** The form's /Matrix. */
+  matrix?: Matrix;
 }
 
 /** Resource lookups for a content stream. */
@@ -183,7 +221,7 @@ export interface Resources {
 export const NO_RESOURCES: Resources = { xobject: () => undefined, propertyMcid: () => undefined };
 
 export function emptyScan(): ContentScan {
-  return { untagged: 0, untaggedText: 0, artifacts: 0, tagged: 0, textOps: 0, images: 0, mcids: new Set(), painted: new Set() };
+  return { untagged: 0, untaggedText: 0, artifacts: 0, tagged: 0, textOps: 0, images: 0, mcids: new Set(), painted: new Set(), imageBoxes: [] };
 }
 
 /**
@@ -196,7 +234,20 @@ export function scanContent(
   scan: ContentScan = emptyScan(),
   inherited: 'none' | 'tagged' | 'artifact' = 'none',
   depth = 0,
+  ctm0: Matrix = IDENTITY,
+  inheritedMcid?: number,
 ): ContentScan {
+  // The current transformation matrix, saved and restored with q / Q.
+  let ctm = ctm0;
+  const saved: Matrix[] = [];
+  const mcidNow = () => {
+    for (let k = ids.length - 1; k >= 0; k--) if (ids[k] !== undefined) return ids[k];
+    return inheritedMcid;
+  };
+  const image = () => {
+    const s = state();
+    scan.imageBoxes.push({ ...unitBox(ctm), mcid: s === 'tagged' ? mcidNow() : undefined, artifact: s === 'artifact' });
+  };
   // Each entry: what the sequence makes its content.
   const stack: Array<'none' | 'tagged' | 'artifact'> = [];
   const ids: Array<number | undefined> = [];
@@ -227,7 +278,12 @@ export function scanContent(
       continue;
     }
     const op = t.value;
-    if (op === 'BMC') {
+    if (op === 'q') saved.push(ctm);
+    else if (op === 'Q') ctm = saved.pop() ?? ctm;
+    else if (op === 'cm') {
+      const m = operands.filter((o) => o.kind === 'num').map((o) => (o as { value: number }).value);
+      if (m.length === 6) ctm = multiply(m as Matrix, ctm);
+    } else if (op === 'BMC') {
       const tag = lastName(operands);
       stack.push(tag === 'Artifact' ? 'artifact' : 'none');
       ids.push(undefined);
@@ -247,16 +303,20 @@ export function scanContent(
     } else if (PAINT.has(op)) {
       const text = op === 'Tj' || op === 'TJ' || op === "'" || op === '"';
       if (text) scan.textOps++;
-      if (op === 'BI') scan.images++;
+      if (op === 'BI') {
+        scan.images++;
+        image();
+      }
       count(text);
     } else if (op === 'Do') {
       const name = lastName(operands);
       const x = name ? res.xobject(name) : undefined;
       if (x?.subtype === 'Image') {
         scan.images++;
+        image();
         count(false);
       } else if (x?.subtype === 'Form' && x.content && depth < 8) {
-        scanContent(x.content, x.resources ?? NO_RESOURCES, scan, state(), depth + 1);
+        scanContent(x.content, x.resources ?? NO_RESOURCES, scan, state(), depth + 1, multiply(x.matrix ?? IDENTITY, ctm), mcidNow());
       } else if (x) count(false);
     }
     operands.length = 0;

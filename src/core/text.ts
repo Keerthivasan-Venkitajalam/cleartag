@@ -21,8 +21,18 @@ export interface PageText {
   byMcid: Map<number, McInfo>;
   /** Text outside any MCID, as lines with font size, for rebuilding untagged pages. */
   loose: Array<{ str: string; x: number; y: number; size: number; eol: boolean }>;
+  /** Every visible text run with its box and size, tagged or not (for measuring contrast). */
+  runs: TextRun[];
   width: number;
   height: number;
+}
+
+export interface TextRun {
+  str: string;
+  box: Box;
+  /** Font size in points (user space units). */
+  size: number;
+  mcid?: number;
 }
 
 export interface TextIndex {
@@ -48,6 +58,7 @@ export async function indexText(pdf: PDFDocumentProxy, onPage?: (done: number, t
     const content = await page.getTextContent({ includeMarkedContent: true } as never);
     const byMcid = new Map<number, McInfo>();
     const loose: PageText['loose'] = [];
+    const runs: TextRun[] = [];
     const stack: Array<number | undefined> = [];
     for (const raw of content.items as Item[]) {
       if (raw.type === 'beginMarkedContentProps' || raw.type === 'beginMarkedContent') {
@@ -68,6 +79,8 @@ export async function indexText(pdf: PDFDocumentProxy, onPage?: (done: number, t
         }
       const [a, b, c, d, e, f] = raw.transform;
       const size = Math.hypot(c, d) || Math.hypot(a, b);
+      if (raw.str.trim() && (raw.width ?? 0) > 0)
+        runs.push({ str: raw.str, box: { x0: e, y0: f - size * 0.22, x1: e + (raw.width ?? 0), y1: f + size * 0.9 }, size, mcid });
       if (mcid === undefined) {
         if (raw.str.trim() || raw.hasEOL) loose.push({ str: raw.str, x: e, y: f, size, eol: !!raw.hasEOL });
         continue;
@@ -83,7 +96,7 @@ export async function indexText(pdf: PDFDocumentProxy, onPage?: (done: number, t
       byMcid.set(mcid, info);
     }
     for (const v of byMcid.values()) v.text = v.text.replace(/\s+/g, ' ').trim();
-    pages.push({ byMcid, loose, width: view[2] - view[0], height: view[3] - view[1] });
+    pages.push({ byMcid, loose, runs, width: view[2] - view[0], height: view[3] - view[1] });
     page.cleanup();
     onPage?.(i, pdf.numPages);
   }

@@ -118,6 +118,58 @@ const rebuilt = readFileSync(htmlPath, 'utf8');
 const bodyStart = rebuilt.slice(rebuilt.indexOf('<main>'), rebuilt.indexOf('<main>') + 160).replace(/\s+/g, ' ');
 check(rebuilt.includes('<h1>Quarterly Budget Report</h1>'), `untagged PDF rebuilt as HTML with a real heading (${bodyStart})`);
 
+// ---- tag editor and conformance report, on the tagged PDF ----
+await page.setInputFiles('#file', join(FIX, 'writer.pdf'));
+await page.waitForFunction(() => document.querySelector('#summary')?.textContent?.includes('4 failed'), null, { timeout: 30_000 });
+await page.click('#tab-reader');
+await page.locator('#reader-list .ann').first().click();
+await page.selectOption('#reader-list .editor select', 'H1');
+check((await page.textContent('#edit-bar')).includes('1 tag edit waiting'), 'tag editor queues an edit');
+await page.click('#edit-bar >> text=Apply and check again');
+await page.waitForFunction(() => document.querySelector('#summary')?.textContent?.includes('Fixed copy'), null, { timeout: 30_000 });
+await page.click('#tab-reader');
+const first = await page.locator('#reader-list .ann').first().textContent();
+check(first.startsWith('Heading level 1'), `retagged element is announced as a heading (${first.slice(0, 40)})`);
+await page.click('#tab-export');
+const [acr] = await Promise.all([page.waitForEvent('download'), page.click('text=Download the conformance report')]);
+const acrPath = join(OUT, 'e2e-acr.html');
+await acr.saveAs(acrPath);
+const acrHtml = readFileSync(acrPath, 'utf8');
+check(
+  acrHtml.includes('Accessibility Conformance Report') && (acrHtml.match(/<th scope="row">/g) ?? []).length === 50,
+  'conformance report covers the 50 WCAG 2.1 A and AA criteria',
+);
+
+// ---- contrast, measured from the rendered page ----
+await page.setInputFiles('#file', join(FIX, 'contrast.pdf'));
+await page.waitForSelector('.box.low-contrast', { timeout: 30_000 }).catch(() => {});
+check((await page.locator('.box.low-contrast:not(.soft)').count()) === 1, 'the faint line is outlined as low contrast');
+check((await page.locator('.box.low-contrast.soft').count()) === 1, 'the 16 pt grey line is marked as enough only if bold');
+const contrast = await page.locator('.check', { hasText: 'Text has enough contrast' }).textContent();
+check(
+  /2\.[23]\d:1/.test(contrast) && contrast.includes('#aaaaaa'),
+  `contrast check reports the measured ratio (${contrast.replace(/\s+/g, ' ').slice(0, 120)})`,
+);
+await page.screenshot({ path: join(OUT, 'e2e-contrast.png') });
+
+// ---- many files ----
+await page.setInputFiles(
+  '#file',
+  ['writer.pdf', 'untagged.pdf', 'contrast.pdf', 'typst-ua.pdf'].map((f) => join(FIX, f)),
+);
+await page.waitForFunction(() => document.querySelector('#batch-title')?.textContent === '4 PDFs checked', null, { timeout: 60_000 });
+check((await page.locator('#batch-rows tr').count()) === 4, 'batch view lists every file');
+check((await page.locator('#batch-rows tr').first().textContent()).includes('Rebuild'), 'files that need the most work come first');
+const [csv] = await Promise.all([page.waitForEvent('download'), page.click('#batch-csv')]);
+const csvPath = join(OUT, 'e2e-triage.csv');
+await csv.saveAs(csvPath);
+check(readFileSync(csvPath, 'utf8').split('\n').length >= 5, 'triage CSV downloads');
+await page.screenshot({ path: join(OUT, 'e2e-batch.png') });
+await page.locator('#batch-rows button', { hasText: 'Open' }).last().click();
+await page.waitForSelector('#work:not([hidden])', { timeout: 30_000 });
+await page.click('#back-to-batch');
+check(await page.isVisible('#batch'), 'a file opened from the list leads back to the list');
+
 check(errors.length === 0, `no page errors (${errors.slice(0, 3).join('; ') || 'none'})`);
 check(external.length === 0, `nothing loaded from other hosts (${external.slice(0, 3).join(', ') || 'none'})`);
 

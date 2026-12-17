@@ -943,3 +943,213 @@ textarea {
     transition: none !important;
   }
 }
+
+/* ---------- 0.2: contrast, tag editor, many files ---------- */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.box.low-contrast {
+  border: 2px solid rgba(230, 80, 0, 0.95);
+  background: repeating-linear-gradient(135deg, rgba(230, 80, 0, 0.16) 0 4px, transparent 4px 8px);
+  cursor: help;
+  z-index: 1;
+}
+.box.low-contrast.soft {
+  border-style: dotted;
+  border-color: rgba(200, 140, 0, 0.9);
+  background: rgba(200, 140, 0, 0.08);
+}
+.status-line {
+  margin: 0;
+  padding: 7px 18px;
+  font-size: 12.5px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+  background: var(--raised);
+}
+.status-line::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: 1px;
+  animation: pulse 1.2s var(--spring) infinite alternate;
+}
+@keyframes pulse {
+  from {
+    opacity: 0.35;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .status-line::before {
+    animation: none;
+  }
+}
+.edit-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  font-size: 13px;
+}
+.edit-bar span {
+  margin-right: auto;
+  font-weight: 600;
+}
+.editor {
+  grid-column: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+  cursor: default;
+}
+.editor-tag {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.editor select {
+  font: inherit;
+  font-size: 13px;
+  padding: 3px 6px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+}
+.editor .hint {
+  flex-basis: 100%;
+  margin: 0;
+}
+.ann.edited {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.alt-head .link + .link {
+  margin-left: 10px;
+}
+
+.batch {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 28px 20px 60px;
+}
+.batch-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.batch-head h1 {
+  margin: 0;
+  font-size: 26px;
+  letter-spacing: -0.01em;
+}
+.batch-actions {
+  display: flex;
+  gap: 8px;
+}
+.batch-legend {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 14px 0;
+}
+.table-wrap {
+  overflow-x: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+}
+.batch-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+.batch-table th,
+.batch-table td {
+  padding: 9px 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+.batch-table thead th {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--raised);
+}
+.batch-table tbody tr:last-child > * {
+  border-bottom: 0;
+}
+.batch-table .n {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.batch-table .name {
+  font-weight: 600;
+  max-width: 320px;
+  overflow-wrap: anywhere;
+}
+.batch-table .problems {
+  color: var(--muted);
+  font-size: 13px;
+}
+.effort {
+  display: inline-block;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 99px;
+  white-space: nowrap;
+}
+.e-rebuild,
+.e-unreadable {
+  color: var(--fail);
+  background: var(--fail-soft);
+}
+.e-needs-work {
+  color: var(--warn);
+  background: var(--warn-soft);
+}
+.e-quick-fixes {
+  color: var(--review);
+  background: var(--review-soft);
+}
+.e-ready {
+  color: var(--pass);
+  background: var(--pass-soft);
+}
+.batch-table thead th {
+  white-space: nowrap;
+}
+.batch-table .name {
+  white-space: nowrap;
+}
+button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}

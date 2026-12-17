@@ -16,6 +16,8 @@ export interface OverlayBox {
 export interface PageLayers {
   boxes: OverlayBox[];
   untagged: Box[];
+  /** Text below the contrast minimum, with its measured ratio. */
+  contrast: Array<{ box: Box; label: string; soft: boolean }>;
 }
 
 export class PageView {
@@ -38,8 +40,19 @@ export class PageView {
     });
   }
 
-  async show(pdf: PDFDocumentProxy, index: number, layers: PageLayers, options: { order: boolean; untagged: boolean; highlight?: number }) {
+  /** Shows a message instead of a page. */
+  message(text: string) {
+    this.token++;
+    this.task?.cancel();
+    const p = document.createElement('p');
+    p.className = 'viewer-message';
+    p.textContent = text;
+    this.host.replaceChildren(p);
+  }
+
+  async show(pdf: PDFDocumentProxy, index: number, layers: PageLayers, options: { order: boolean; untagged: boolean; contrast?: boolean; highlight?: number }) {
     const token = ++this.token;
+    if (!this.frame.isConnected) this.host.replaceChildren(this.frame);
     const page = await pdf.getPage(index + 1);
     if (token !== this.token) return;
     const base = page.getViewport({ scale: 1 });
@@ -74,6 +87,14 @@ export class PageView {
         el.className = 'box untagged';
         Object.assign(el.style, px(rect(b)));
         el.title = 'Not tagged: a screen reader may skip this';
+        nodes.push(el);
+      }
+    if (options.contrast)
+      for (const c of layers.contrast) {
+        const el = document.createElement('div');
+        el.className = `box low-contrast${c.soft ? ' soft' : ''}`;
+        Object.assign(el.style, px(rect(c.box)));
+        el.title = `Low contrast: ${c.label}`;
         nodes.push(el);
       }
     if (options.order)

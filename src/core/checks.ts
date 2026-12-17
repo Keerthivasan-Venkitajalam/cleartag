@@ -1,4 +1,5 @@
 import { PDFBool, PDFDict, PDFName, PDFNumber } from 'pdf-lib';
+import { type ContrastSummary, hex } from './contrast';
 import { type McText, type Model, nodeText, type StructNode, text, xmpOf } from './model';
 
 // The checks. Each one tests a PDF/UA-1 requirement that software can decide (the Matterhorn
@@ -58,7 +59,12 @@ const BCP47 = /^[a-zA-Z]{2,3}(-[a-zA-Z]{4})?(-([a-zA-Z]{2}|\d{3}))?(-[a-zA-Z\d]{
 const PLACEHOLDER_ALT =
   /^(image|img|picture|photo|graphic|figure|logo|icon|untitled|alt|alternative text|chart)\s*\d*$|\.(png|jpe?g|gif|bmp|tiff?|svg|webp|emf|wmf)$|^(img|dsc|image|screenshot|scan)[\s_-]?\d+/i;
 
-export function audit(model: Model, _mcText?: McText, encrypted = false): Audit {
+export interface AuditExtras {
+  /** Contrast measured from rendered pages (only in a browser). */
+  contrast?: ContrastSummary;
+}
+
+export function audit(model: Model, _mcText?: McText, encrypted = false, extras: AuditExtras = {}): Audit {
   const r: CheckResult[] = [];
   const add = (c: CheckResult) => r.push(c);
   const { catalog, all, pages } = model;
@@ -570,7 +576,6 @@ export function audit(model: Model, _mcText?: McText, encrypted = false): Audit 
       ['1.3.2'],
     ],
     ['review-alt', 'Alternative text is accurate', 'Read each alt text with the image beside it: does it give the same information?', '13', ['1.1.1']],
-    ['review-contrast', 'Text contrast is enough', 'Body text needs a 4.5:1 contrast ratio with its background (3:1 for large text).', '04', ['1.4.3']],
     ['review-color', 'Color is not the only signal', 'Information shown by color (red = overdue) must also be in text or shape.', '04', ['1.4.1']],
     [
       'review-artifacts',
@@ -581,6 +586,48 @@ export function audit(model: Model, _mcText?: McText, encrypted = false): Audit 
     ],
     ['review-links', 'Link text says where it goes', 'Avoid "click here"; the link text alone should make sense.', '28', ['2.4.4']],
   ];
+  const cs = extras.contrast;
+  if (cs && cs.measured > 0) {
+    const hard = cs.failing.filter((f) => !f.boldDependent);
+    const soft = cs.failing.filter((f) => f.boldDependent);
+    const worst = [...hard].sort((a, b) => a.ratio - b.ratio).slice(0, 3);
+    const failPages = unique(hard.map((f) => f.page + 1));
+    const partial = cs.pages < cs.pageCount ? ` Measured on the first ${cs.pages} of ${cs.pageCount} pages.` : '';
+    add({
+      id: 'contrast',
+      title: 'Text has enough contrast',
+      status: hard.length ? 'fail' : soft.length ? 'warn' : 'pass',
+      detail: hard.length
+        ? `${hard.length} of ${cs.measured} text runs are below the minimum, on ${pageList(failPages)}. Lowest: ${worst
+            .map((w) => `“${clip(w.text, 40)}” ${w.ratio.toFixed(2)}:1 (${hex(w.fg)} on ${hex(w.bg)}, needs ${w.need}:1)`)
+            .join('; ')}.${partial}`
+        : soft.length
+          ? `${soft.length} text run${soft.length > 1 ? 's' : ''} at 14–18 pt reach 3:1 but not 4.5:1: enough only if the text is bold.${partial}`
+          : `All ${cs.measured} text runs measured reach 4.5:1 (3:1 for large text).${partial}`,
+      help: 'Measured from the rendered page. Text needs 4.5:1 against its background, large text (18 pt, or 14 pt bold) 3:1. Change the color in the source document; text over images may need a solid backing.',
+      matterhorn: '04',
+      wcag: ['1.4.3'],
+      pages: hard.length ? failPages : unique(soft.map((f) => f.page + 1)),
+      count: hard.length,
+    });
+    if (cs.uncertain)
+      add({
+        id: 'review-contrast-busy',
+        title: 'Text over images or gradients has enough contrast',
+        status: 'review',
+        detail: `${cs.uncertain} text run${cs.uncertain > 1 ? 's sit' : ' sits'} on a busy background that can not be measured reliably.`,
+        help: 'Look at text over photos, gradients and patterns: it needs 4.5:1 at its weakest point.',
+        matterhorn: '04',
+        wcag: ['1.4.3'],
+      });
+  } else
+    manual.splice(2, 0, [
+      'review-contrast',
+      'Text contrast is enough',
+      'Body text needs a 4.5:1 contrast ratio with its background (3:1 for large text).',
+      '04',
+      ['1.4.3'],
+    ]);
   if (tagged || pages.length)
     for (const [id, t, help, mh, wcag] of manual) add({ id, title: t, status: 'review', detail: 'Needs a person to judge.', help, matterhorn: mh, wcag });
 
@@ -599,11 +646,15 @@ function finish(results: CheckResult[], model: Model, title: string | undefined,
 export function headingStyleProblems(model: Model): Array<{ type: string; role: string; level: number }> {
   const out: Array<{ type: string; role: string; level: number }> = [];
   const seen = new Set<string>();
+  // A "Title" style is the document title: it only has to be a heading when nothing else is H1
+  // (Typst, for one, tags its title Title → P next to real H1s, which is fine).
+  const hasH1 = model.all.some((n) => n.role === 'H1');
   for (const n of model.all) {
-    if (seen.has(n.type) || /^H[1-6]?$/.test(n.role)) continue;
+    if (seen.has(n.type) || /^H[1-6]?$/.test(n.role) || n.role === 'Title') continue;
     seen.add(n.type);
     const level = headingLevelOfStyle(n.type);
-    if (level) out.push({ type: n.type, role: n.role, level });
+    if (!level || (hasH1 && headingLevelOfStyle(n.type) === 1 && !/\d/.test(n.type))) continue;
+    out.push({ type: n.type, role: n.role, level });
   }
   return out;
 }
@@ -630,6 +681,14 @@ function descendants(n: StructNode): StructNode[] {
   };
   visit(n);
   return out;
+}
+
+/** Text cut at a word boundary, with an ellipsis when shortened. */
+function clip(t: string, max: number): string {
+  const s = t.trim();
+  if (s.length <= max) return s;
+  const cut = s.slice(0, max);
+  return `${cut.slice(0, Math.max(cut.lastIndexOf(' '), max / 2)).trim()}…`;
 }
 
 function unique(xs: number[]): number[] {

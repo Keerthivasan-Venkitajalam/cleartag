@@ -1,19 +1,24 @@
 import { PDFDocument } from 'pdf-lib';
+import { acrHtml, featuresOf } from '../../core/acr';
 import { type Analysis, analyze } from '../../core/analyze';
-import { type CheckResult, type FixId, headingTexts } from '../../core/checks';
-import { applyFixes } from '../../core/fixes';
+import { type BatchRow, batchHtml, batchRow, errorRow, sortRows, toCsv } from '../../core/batch';
+import { audit, type CheckResult, type FixId, headingTexts } from '../../core/checks';
+import { hex } from '../../core/contrast';
+import { applyFixes, EDITABLE_ROLES, type TagEdit } from '../../core/fixes';
 import { type Announcement, announcements, toHtml } from '../../core/html';
-import { buildModel, type StructNode } from '../../core/model';
+import { buildModel, type McRef, nodeKey, type StructNode } from '../../core/model';
 import { reportHtml } from '../../core/report';
 import type { Box } from '../../core/text';
+import { aiStatus, cropRegion, draftAlt } from '../../ui/ai';
+import { measureContrast } from '../../ui/contrast';
 import { takeFile } from '../../ui/handoff';
 import { openPdf } from '../../ui/pdfjs';
 import { installSpringEasings, Spring, SPRINGS } from '../../ui/spring';
-import { type OverlayBox, PageView } from '../../ui/viewer';
+import { type PageLayers, PageView } from '../../ui/viewer';
 
 installSpringEasings();
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const el = <K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -38,7 +43,9 @@ interface State {
   page: number;
   items: Announcement[];
   selected?: number;
-  overlays: Map<number, { boxes: OverlayBox[]; untagged: Box[] }>;
+  overlays: Map<number, PageLayers>;
+  /** Tag edits made by hand, applied with the fixes (always to the original file). */
+  edits: Map<string, TagEdit>;
 }
 
 let state: State | undefined;
@@ -49,10 +56,19 @@ view.onSelect = (ref) => selectAnnouncement(ref, true);
 
 const fileInput = $<HTMLInputElement>('file');
 fileInput.addEventListener('change', () => {
-  const f = fileInput.files?.[0];
-  if (f) loadFile(f);
+  const files = [...(fileInput.files ?? [])];
+  openFiles(files);
   fileInput.value = '';
 });
+
+const pdfFiles = (list: Iterable<File>) => [...list].filter((x) => x.type === 'application/pdf' || x.name.toLowerCase().endsWith('.pdf'));
+
+function openFiles(files: File[]) {
+  const pdfs = pdfFiles(files);
+  if (pdfs.length > 1) runBatch(pdfs);
+  else if (pdfs.length === 1) loadFile(pdfs[0]);
+  else if (files.length) toast('That is not a PDF.');
+}
 const drop = $('drop');
 for (const t of ['dragenter', 'dragover'])
   drop.addEventListener(t, (e) => {
@@ -62,17 +78,14 @@ for (const t of ['dragenter', 'dragover'])
 for (const t of ['dragleave', 'drop']) drop.addEventListener(t, () => drop.classList.remove('over'));
 drop.addEventListener('drop', (e) => {
   e.preventDefault();
-  const f = [...((e as DragEvent).dataTransfer?.files ?? [])].find((x) => x.type === 'application/pdf' || x.name.toLowerCase().endsWith('.pdf'));
-  if (f) loadFile(f);
-  else toast('That is not a PDF.');
+  openFiles([...((e as DragEvent).dataTransfer?.files ?? [])]);
 });
 // Drop anywhere once a document is open.
 document.addEventListener('dragover', (e) => e.preventDefault());
 document.addEventListener('drop', (e) => {
   if ((e.target as HTMLElement).closest('#drop')) return;
   e.preventDefault();
-  const f = [...((e as DragEvent).dataTransfer?.files ?? [])].find((x) => x.name.toLowerCase().endsWith('.pdf'));
-  if (f) loadFile(f);
+  openFiles([...((e as DragEvent).dataTransfer?.files ?? [])]);
 });
 $('open-another').addEventListener('click', () => fileInput.click());
 
@@ -81,16 +94,20 @@ async function loadFile(f: File) {
 }
 
 async function load(bytes: Uint8Array, name: string) {
+  const from: View = $('batch').hidden ? 'start' : 'batch';
   show('busy');
+  contrastRun++;
   try {
     if (!isPdf(bytes)) throw new Error('This file does not start like a PDF.');
     const analysis = await analyze(bytes, openPdf, (m) => ($('busy-msg').textContent = m));
-    state = { name, original: bytes, current: analysis, applied: [], page: 0, items: [], overlays: new Map() };
+    state = { name, original: bytes, current: analysis, applied: [], page: 0, items: [], overlays: new Map(), edits: new Map() };
+    backToBatch = from === 'batch';
     document.title = `${name} – ClearTag`;
     present();
     selectTab('checks');
+    startContrast();
   } catch (e) {
-    show('start');
+    show(from);
     toast(e instanceof Error ? e.message : String(e), true);
   }
 }
@@ -100,11 +117,16 @@ const isPdf = (b: Uint8Array) => {
   return head.includes('%PDF-');
 };
 
-function show(which: 'start' | 'busy' | 'work') {
+type View = 'start' | 'busy' | 'work' | 'batch';
+let backToBatch = false;
+
+function show(which: View) {
   $('start').hidden = which !== 'start';
   $('busy').hidden = which !== 'busy';
   $('work').hidden = which !== 'work';
-  $('open-another').hidden = which !== 'work';
+  $('batch').hidden = which !== 'batch';
+  $('open-another').hidden = which !== 'work' && which !== 'batch';
+  $('back-to-batch').hidden = !(which === 'work' && backToBatch);
 }
 
 // ---------- presenting ----------
@@ -126,20 +148,13 @@ function present() {
 }
 
 function buildOverlays(s: State) {
-  const out = new Map<number, { boxes: OverlayBox[]; untagged: Box[] }>();
+  const out = new Map<number, PageLayers>();
   const idx = s.current.text;
-  const get = (p: number) => out.get(p) ?? out.set(p, { boxes: [], untagged: [] }).get(p)!;
+  const get = (p: number) => out.get(p) ?? out.set(p, { boxes: [], untagged: [], contrast: [] }).get(p)!;
   let order = 0;
   s.items.forEach((item, ref) => {
     if (!item.mcs.length) return;
-    const byPage = new Map<number, Box>();
-    for (const mc of item.mcs) {
-      if (mc.page === undefined) continue;
-      const box = idx?.pages[mc.page]?.byMcid.get(mc.mcid)?.box;
-      if (!box) continue;
-      const prev = byPage.get(mc.page);
-      byPage.set(mc.page, prev ? union(prev, box) : box);
-    }
+    const byPage = boxesOf(s, item.mcs);
     if (!byPage.size) return;
     order++;
     for (const [page, box] of byPage)
@@ -151,7 +166,34 @@ function buildOverlays(s: State) {
         if (l.str.trim())
           get(i).untagged.push({ x0: l.x, y0: l.y - l.size * 0.22, x1: l.x + Math.max(l.size, l.str.length * l.size * 0.5), y1: l.y + l.size * 0.9 });
     });
+  // Images drawn outside both tags and artifacts.
+  if (s.current.audit.tagged)
+    s.current.model.pages.forEach((p, i) => {
+      for (const b of p.scan.imageBoxes) if (b.mcid === undefined && !b.artifact) get(i).untagged.push(b);
+    });
+  for (const f of s.current.extras.contrast?.failing ?? [])
+    get(f.page).contrast.push({
+      box: f.box,
+      label: `${f.ratio.toFixed(2)}:1 – ${hex(f.fg)} on ${hex(f.bg)}, needs ${f.need}:1${f.boldDependent ? ' (enough only if bold)' : ''}`,
+      soft: !!f.boldDependent,
+    });
   return out;
+}
+
+/** Where marked content sits on each page: its text and any images it draws. */
+function boxesOf(s: State, mcs: McRef[]): Map<number, Box> {
+  const byPage = new Map<number, Box>();
+  const add = (page: number, box: Box) => {
+    const prev = byPage.get(page);
+    byPage.set(page, prev ? union(prev, box) : box);
+  };
+  for (const mc of mcs) {
+    if (mc.page === undefined) continue;
+    const box = s.current.text?.pages[mc.page]?.byMcid.get(mc.mcid)?.box;
+    if (box) add(mc.page, box);
+    for (const b of s.current.model.pages[mc.page]?.scan.imageBoxes ?? []) if (b.mcid === mc.mcid) add(mc.page, b);
+  }
+  return byPage;
 }
 
 const union = (a: Box, b: Box): Box => ({ x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) });
@@ -212,7 +254,54 @@ function renderSummary() {
   requestAnimationFrame(() => fill.to(ratio));
 }
 
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const chip = (kind: string, label: string) => el('span', { class: `chip ${kind}` }, label);
+
+function status(message: string | undefined) {
+  const line = $('status-line');
+  line.hidden = !message;
+  line.textContent = message ?? '';
+}
+
+// ---------- contrast, measured after the first results are on screen ----------
+
+let contrastRun = 0;
+
+async function startContrast() {
+  const s = state;
+  const a = s?.current;
+  if (!a?.pdf || !a.text || a.encrypted || a.extras.contrast) return;
+  const run = ++contrastRun;
+  const cancelled = () => run !== contrastRun;
+  status('Measuring text contrast…');
+  try {
+    const summary = await measureContrast(
+      a.pdf,
+      a.text,
+      (done, total) => !cancelled() && status(`Measuring text contrast… page ${done} of ${total}`),
+      cancelled,
+    );
+    if (cancelled() || !summary || !state) return;
+    a.extras.contrast = summary;
+    if (state.current === a) {
+      a.audit = audit(a.model, a.text.get, a.encrypted, a.extras);
+      state.overlays = buildOverlays(state);
+      renderSummary();
+      renderChecks();
+      renderExport();
+      renderPage();
+    }
+    status(
+      summary.failing.length
+        ? `Contrast measured: ${plural(summary.failing.filter((f) => !f.boldDependent).length, 'text run')} too faint (outlined in orange on the page).`
+        : `Contrast measured on ${plural(summary.measured, 'text run')}.`,
+    );
+    setTimeout(() => run === contrastRun && status(undefined), 6000);
+  } catch (e) {
+    console.warn('[ClearTag] contrast', e);
+    if (!cancelled()) status(undefined);
+  }
+}
 
 // ---------- checks ----------
 
@@ -321,10 +410,104 @@ function renderReader() {
       ...(item.problem ? [el('span', { class: 'ann-problem' }, item.problem)] : []),
     );
     li.addEventListener('click', () => selectAnnouncement(i, false));
+    if (item.node && s.edits.has(nodeKey(s.current.model, item.node))) li.classList.add('edited');
     list.append(li);
   });
   list.setAttribute('aria-label', 'Reading order');
-  pane.replaceChildren(controls, list);
+  const edits = el('div', { class: 'edit-bar', id: 'edit-bar' });
+  pane.replaceChildren(controls, edits, list);
+  renderEditBar();
+  if (s.selected !== undefined) showEditor(s.selected);
+}
+
+// ---------- tag editor ----------
+
+const EDIT_LABELS: Record<string, string> = {
+  P: 'Paragraph (P)',
+  H1: 'Heading 1',
+  H2: 'Heading 2',
+  H3: 'Heading 3',
+  H4: 'Heading 4',
+  H5: 'Heading 5',
+  H6: 'Heading 6',
+  Caption: 'Caption',
+  Note: 'Note',
+  BlockQuote: 'Block quote',
+  Quote: 'Quote',
+  Code: 'Code',
+  Figure: 'Figure',
+  Formula: 'Formula',
+  Span: 'Span',
+  Div: 'Div (group)',
+};
+
+function editable(node: StructNode | undefined): node is StructNode {
+  return !!node && (EDITABLE_ROLES.includes(node.role) || node.role === 'H');
+}
+
+function showEditor(i: number) {
+  const s = state!;
+  for (const old of document.querySelectorAll('#reader-list .editor')) old.remove();
+  const item = s.items[i];
+  const node = item?.node;
+  const li = document.querySelector<HTMLElement>(`#reader-list [data-i="${i}"]`);
+  if (!li || !editable(node)) return;
+  const key = nodeKey(s.current.model, node);
+  const edit = s.edits.get(key) ?? {};
+  const select = el('select');
+  select.setAttribute('aria-label', 'Tag this element as');
+  for (const r of EDITABLE_ROLES) select.append(el('option', { value: r, selected: r === (edit.role ?? node.role) }, EDIT_LABELS[r] ?? r));
+  const up = el('button', { type: 'button', class: 'ghost small' }, 'Move earlier');
+  const down = el('button', { type: 'button', class: 'ghost small' }, 'Move later');
+  const note = el('span', { class: 'hint' });
+  const describe = () => {
+    const e = s.edits.get(key);
+    const parts: string[] = [];
+    if (e?.role && e.role !== node.role) parts.push(`will be tagged ${e.role}`);
+    if (e?.move) parts.push(`will move ${Math.abs(e.move)} place${Math.abs(e.move) > 1 ? 's' : ''} ${e.move < 0 ? 'earlier' : 'later'}`);
+    note.textContent = parts.length ? `Pending: ${parts.join(', ')}.` : 'Changes wait until you apply them.';
+  };
+  const update = (patch: TagEdit) => {
+    const next = { ...(s.edits.get(key) ?? {}), ...patch };
+    if ((!next.role || next.role === node.role) && !next.move) s.edits.delete(key);
+    else s.edits.set(key, next);
+    li.classList.toggle('edited', s.edits.has(key));
+    describe();
+    renderEditBar();
+  };
+  select.addEventListener('change', () => update({ role: select.value }));
+  up.addEventListener('click', () => update({ move: (s.edits.get(key)?.move ?? 0) - 1 }));
+  down.addEventListener('click', () => update({ move: (s.edits.get(key)?.move ?? 0) + 1 }));
+  const box = el('div', { class: 'editor' }, el('label', { class: 'editor-tag' }, el('span', {}, 'Tag'), select), up, down, note);
+  box.addEventListener('click', (e) => e.stopPropagation());
+  describe();
+  li.append(box);
+}
+
+function renderEditBar() {
+  const s = state!;
+  const bar = document.getElementById('edit-bar');
+  if (!bar) return;
+  const n = s.edits.size;
+  if (!n) {
+    bar.replaceChildren();
+    bar.hidden = true;
+    return;
+  }
+  bar.hidden = false;
+  const apply = el('button', { type: 'button', class: 'primary small' }, 'Apply and check again');
+  apply.addEventListener('click', () => {
+    const form = document.querySelector<HTMLFormElement>('#pane-fix form');
+    if (form) runFixes(form);
+  });
+  const discard = el('button', { type: 'button', class: 'ghost small' }, 'Discard');
+  discard.addEventListener('click', () => {
+    s.edits.clear();
+    for (const li of document.querySelectorAll('#reader-list .edited')) li.classList.remove('edited');
+    renderEditBar();
+    if (s.selected !== undefined) showEditor(s.selected);
+  });
+  bar.replaceChildren(el('span', {}, `${n} tag edit${n > 1 ? 's' : ''} waiting.`), apply, discard);
 }
 
 function selectAnnouncement(i: number, fromPage: boolean) {
@@ -333,6 +516,7 @@ function selectAnnouncement(i: number, fromPage: boolean) {
   s.selected = i;
   const item = s.items[i];
   for (const li of document.querySelectorAll('#reader-list .ann')) li.classList.toggle('active', (li as HTMLElement).dataset.i === String(i));
+  if (!speaking) showEditor(i);
   if (fromPage) {
     selectTab('reader');
     document.querySelector<HTMLElement>(`#reader-list [data-i="${i}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -368,18 +552,21 @@ function stopSpeaking() {
 
 function renderPage() {
   const s = state;
-  if (!s?.current.pdf) {
-    $('viewer').textContent = 'This PDF can not be displayed.';
+  // Nothing open yet (a window resize can get here first).
+  if (!s || $('work').hidden) return;
+  if (!s.current.pdf) {
+    view.message('This PDF can not be displayed.');
     return;
   }
   const n = s.current.model.pages.length;
   $('page-label').textContent = `Page ${s.page + 1} of ${n}`;
   $<HTMLButtonElement>('prev').disabled = s.page === 0;
   $<HTMLButtonElement>('next').disabled = s.page >= n - 1;
-  const layers = s.overlays.get(s.page) ?? { boxes: [], untagged: [] };
+  const layers = s.overlays.get(s.page) ?? { boxes: [], untagged: [], contrast: [] };
   view.show(s.current.pdf, s.page, layers, {
     order: $<HTMLInputElement>('show-order').checked,
     untagged: $<HTMLInputElement>('show-untagged').checked,
+    contrast: $<HTMLInputElement>('show-contrast').checked,
     highlight: s.selected,
   });
 }
@@ -393,6 +580,7 @@ $('prev').addEventListener('click', () => goToPage((state?.page ?? 0) - 1));
 $('next').addEventListener('click', () => goToPage((state?.page ?? 0) + 1));
 $('show-order').addEventListener('change', renderPage);
 $('show-untagged').addEventListener('change', renderPage);
+$('show-contrast').addEventListener('change', renderPage);
 let resizeTimer = 0;
 window.addEventListener('resize', () => {
   clearTimeout(resizeTimer);
@@ -476,9 +664,21 @@ function renderFix() {
         placeholder:
           n.role === 'Formula' ? 'e.g. x squared plus y squared equals r squared' : 'e.g. Bar chart: enrollment rose from 2,100 to 2,600 between 2022 and 2025',
       });
-      form.append(el('div', { class: 'alt-row' }, el('div', { class: 'alt-head' }, el('b', {}, n.role === 'Formula' ? 'Formula' : 'Figure'), go), ta));
+      const head = el('div', { class: 'alt-head' }, el('b', {}, n.role === 'Formula' ? 'Formula' : 'Figure'), go);
+      form.append(el('div', { class: 'alt-row' }, head, ta));
+      offerDraft(head, ta, n);
     }
   }
+
+  if (s.edits.size)
+    form.append(
+      el('h3', {}, 'Tag edits'),
+      el(
+        'p',
+        { class: 'hint' },
+        `${s.edits.size} element${s.edits.size > 1 ? 's' : ''} retagged or moved in the Screen reader tab. They are applied with the fixes.`,
+      ),
+    );
 
   const declare = el('input', { type: 'checkbox', name: 'pdfua' });
   const blocking = a.results.filter((c) => c.status === 'fail' && !c.fix);
@@ -513,6 +713,55 @@ function renderFix() {
     ),
   );
   pane.replaceChildren(form);
+}
+
+let ai: Promise<'ready' | 'download' | undefined> | undefined;
+
+/** Adds "Draft with on-device AI" when the browser has a local model that reads images. */
+async function offerDraft(head: HTMLElement, ta: HTMLTextAreaElement, node: StructNode) {
+  ai ??= aiStatus();
+  const status = await ai;
+  const s = state!;
+  if (!status || !s.current.pdf) return;
+  const mcs: McRef[] = [];
+  const collect = (n: StructNode) => {
+    mcs.push(...n.mcids);
+    for (const k of n.kids) collect(k);
+  };
+  collect(node);
+  const [page, box] = [...boxesOf(s, mcs)][0] ?? [];
+  if (page === undefined || !box) return;
+  const btn = el(
+    'button',
+    { type: 'button', class: 'link' },
+    status === 'ready' ? 'Draft with on-device AI' : 'Draft with on-device AI (the browser downloads its model once)',
+  );
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    const label = btn.textContent;
+    btn.textContent = 'Looking at the image…';
+    try {
+      const image = await cropRegion(s.current.pdf!, page, box);
+      const at = s.items.findIndex((it) => it.node === node);
+      const nearby = s.items
+        .slice(Math.max(0, at - 2), at + 3)
+        .filter((it) => it.node !== node)
+        .map((it) => it.text)
+        .join(' ');
+      const text = await draftAlt(image, { role: node.role === 'Formula' ? 'Formula' : 'Figure', nearby, lang: s.current.audit.lang }, (f) => {
+        btn.textContent = `Downloading the model… ${Math.round(f * 100)}%`;
+      });
+      ta.value = text;
+      ta.focus();
+      toast('Draft written on this computer. Read it against the image and edit it before applying.');
+    } catch (e) {
+      toast(`The on-device model could not describe this image: ${e instanceof Error ? e.message : String(e)}`, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = label;
+    }
+  });
+  head.append(btn);
 }
 
 function field(label: string, input: HTMLElement, hint: string) {
@@ -591,11 +840,16 @@ async function runFixes(form: HTMLFormElement) {
       lang: String(data.get('lang') ?? ''),
       alts,
       mcText: before.text?.get,
+      edits: s.edits,
     });
-    const after = await analyze(result.bytes, openPdf, (m) => ($('busy-msg').textContent = m));
+    contrastRun++;
+    // Fixes never change how pages look, so the contrast measurement still holds.
+    const contrast = before.extras.contrast ?? s.current.extras.contrast;
+    const after = await analyze(result.bytes, openPdf, (m) => ($('busy-msg').textContent = m), contrast ? { contrast } : {});
     state = { ...s, current: after, before, applied: result.applied, overlays: new Map(), items: [] };
     present();
     selectTab('export');
+    startContrast();
     toast(`${result.applied.length} change${result.applied.length === 1 ? '' : 's'} applied. Download the fixed PDF below.`);
   } catch (e) {
     show('work');
@@ -631,6 +885,17 @@ function renderExport() {
       rep,
     ),
   );
+  const acr = el('button', { type: 'button', class: 'ghost' }, 'Download the conformance report');
+  acr.addEventListener('click', () =>
+    download(new TextEncoder().encode(acrHtml(a, featuresOf(s.current.model), { name: s.name }, VERSION)), `${base}-conformance-report.html`, 'text/html'),
+  );
+  items.push(
+    card(
+      'Accessibility Conformance Report (draft)',
+      'All 50 WCAG 2.1 Level A and AA criteria with Supports, Partially Supports, Does Not Support, Not Applicable or Not Evaluated, filled in from the checks. The format procurement offices ask for; finish the rows marked Not Evaluated by hand.',
+      acr,
+    ),
+  );
   const html = el('button', { type: 'button', class: 'ghost' }, 'Download the HTML version');
   html.addEventListener('click', () => {
     const title = a.title || base;
@@ -660,6 +925,97 @@ function download(bytes: Uint8Array, name: string, type: string) {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
+
+// ---------- many files ----------
+
+let batch: { files: File[]; rows: Map<File, BatchRow> } | undefined;
+
+async function runBatch(files: File[]) {
+  contrastRun++;
+  batch = { files, rows: new Map() };
+  const run = batch;
+  backToBatch = false;
+  show('batch');
+  document.title = `${files.length} PDFs – ClearTag`;
+  $('batch-title').textContent = `Checking ${files.length} PDFs…`;
+  $<HTMLButtonElement>('batch-csv').disabled = true;
+  $<HTMLButtonElement>('batch-report').disabled = true;
+  renderBatch();
+  for (const [i, f] of files.entries()) {
+    if (batch !== run) return;
+    $('batch-meta').textContent = `${i + 1} of ${files.length}: ${f.name}`;
+    try {
+      const bytes = new Uint8Array(await f.arrayBuffer());
+      if (!isPdf(bytes)) throw new Error('Not a PDF');
+      // The structure checks only: no rendering, so hundreds of files take seconds.
+      const doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false, throwOnInvalidObject: false });
+      const model = buildModel(doc);
+      run.rows.set(f, batchRow(f.name, f.size, audit(model, undefined, doc.isEncrypted)));
+    } catch (e) {
+      run.rows.set(f, errorRow(f.name, f.size, e instanceof Error ? e.message : String(e)));
+    }
+    renderBatch();
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  if (batch !== run) return;
+  const rows = [...run.rows.values()];
+  $('batch-title').textContent = `${files.length} PDFs checked`;
+  $('batch-meta').textContent =
+    `${rows.reduce((n, r) => n + r.pages, 0)} pages. Most work first. Contrast and the screen reader view are in each file's full check.`;
+  $<HTMLButtonElement>('batch-csv').disabled = false;
+  $<HTMLButtonElement>('batch-report').disabled = false;
+}
+
+function renderBatch() {
+  if (!batch) return;
+  const rows = sortRows([...batch.rows.values()]);
+  const fileOf = new Map([...batch.rows].map(([f, r]) => [r, f]));
+  const tbody = $('batch-rows');
+  tbody.replaceChildren(
+    ...rows.map((r) => {
+      const open = el('button', { type: 'button', class: 'ghost small' }, 'Open');
+      open.setAttribute('aria-label', `Open ${r.name}`);
+      open.disabled = !!r.error;
+      open.addEventListener('click', () => {
+        const f = fileOf.get(r);
+        if (f) loadFile(f);
+      });
+      return el(
+        'tr',
+        {},
+        el('th', { scope: 'row', class: 'name' } as never, r.name),
+        el('td', {}, el('span', { class: `effort e-${r.effort.toLowerCase().replace(/\s+/g, '-')}` }, r.effort)),
+        el('td', { class: 'n' }, String(r.pages)),
+        el('td', { class: 'n' }, String(r.fail)),
+        el('td', { class: 'n' }, String(r.fixable)),
+        el('td', { class: 'problems' }, r.error ?? (r.problems.slice(0, 3).join('; ') || 'None found automatically')),
+        el('td', {}, open),
+      );
+    }),
+  );
+  const count = (e: BatchRow['effort']) => rows.filter((r) => r.effort === e).length;
+  $('batch-legend').replaceChildren(
+    ...(['Rebuild', 'Needs work', 'Quick fixes', 'Ready', 'Unreadable'] as const)
+      .filter((e) => count(e))
+      .map((e) => el('span', { class: `effort e-${e.toLowerCase().replace(/\s+/g, '-')}` }, `${count(e)} ${e.toLowerCase()}`)),
+  );
+}
+
+$('batch-csv').addEventListener(
+  'click',
+  () => batch && download(new TextEncoder().encode(toCsv([...batch.rows.values()])), 'pdf-accessibility-triage.csv', 'text/csv'),
+);
+$('batch-report').addEventListener(
+  'click',
+  () => batch && download(new TextEncoder().encode(batchHtml([...batch.rows.values()], VERSION)), 'pdf-accessibility-triage.html', 'text/html'),
+);
+$('back-to-batch').addEventListener('click', () => {
+  contrastRun++;
+  stopSpeaking();
+  backToBatch = false;
+  show('batch');
+  document.title = `${batch?.files.length ?? ''} PDFs – ClearTag`;
+});
 
 // ---------- tabs ----------
 
