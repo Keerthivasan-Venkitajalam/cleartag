@@ -42,6 +42,8 @@ let failures = 0;
 const check = (ok, label) => {
   console.log(`${ok ? '✓' : '✗'} ${label}`);
   if (!ok) failures++;
+  // In GitHub Actions, a failed check also becomes an annotation on the run.
+  if (!ok && process.env.GITHUB_ACTIONS) console.log(`::error title=e2e::${label.replace(/\r?\n/g, ' ')}`);
 };
 
 // E2E_CHANNEL=msedge uses an installed Edge where Playwright's Chromium is not downloaded.
