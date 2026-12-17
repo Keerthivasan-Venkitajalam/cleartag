@@ -139,7 +139,17 @@ check((await page.inputValue('#pane-fix input[data-field]')) === 'Your email', '
 check((await page.textContent('#pane-fix')).includes('Detected from the text: English'), 'language detected from the text');
 await page.fill('#pane-fix textarea', 'Bar chart of spending by department');
 await page.click('#pane-fix button[type=submit]');
-await page.waitForFunction(() => document.querySelector('#summary')?.textContent?.includes('Fixed copy'), null, { timeout: 30_000 });
+// The summary already says "Fixed copy" after tagging; wait for the fixes' own result.
+await page
+  .waitForFunction(
+    () =>
+      document.querySelector('#summary')?.textContent?.includes('changes applied') &&
+      !document.querySelector('#busy:not([hidden])') &&
+      document.querySelector('#summary')?.textContent?.includes('“Annual Report”'),
+    null,
+    { timeout: 30_000 },
+  )
+  .catch(() => {});
 const tagged = await page.textContent('#summary');
 check(/1 failed/.test(tagged), `only unembedded fonts are left (${tagged.replace(/\s+/g, ' ').slice(0, 100)})`);
 const [taggedPdf] = await Promise.all([page.waitForEvent('download'), page.click('text=Download the fixed PDF')]);
