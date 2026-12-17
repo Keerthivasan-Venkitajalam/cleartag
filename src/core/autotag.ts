@@ -24,6 +24,9 @@ export interface AutoTagSummary {
   lists: number;
   listItems: number;
   figures: number;
+  tables: number;
+  /** Contents pages (TOC). */
+  contents: number;
   links: number;
   fields: number;
   artifacts: number;
@@ -253,8 +256,108 @@ export interface Block {
   list: boolean;
   /** A numbered line in capitals ("IV. METHODOLOGY"), the way many journals set section titles. */
   caps: boolean;
-  role: 'P' | 'H1' | 'H2' | 'H3' | 'H4' | 'H5' | 'H6' | 'LI';
+  role: 'P' | 'H1' | 'H2' | 'H3' | 'H4' | 'H5' | 'H6' | 'LI' | 'Table' | 'TOCI';
+  /** A list item whose first piece is its marker (bullet or number drawn apart from the text). */
+  labelFirst?: boolean;
   artifact?: 'Header' | 'Footer';
+  /** For a table: rows of cells, each cell the pieces of text in it (empty cells included). */
+  rows?: Unit[][][];
+}
+
+// ---------- tables ----------
+
+interface Cell {
+  units: Unit[];
+  x0: number;
+  x1: number;
+}
+
+/** A line split where the gaps are wider than between words: the cells of a table row. */
+function cellsOf(line: Line): Cell[] {
+  const cells: Cell[] = [];
+  for (const u of line.units) {
+    const c = cells.at(-1);
+    if (c && u.box.x0 - c.x1 <= Math.max(u.size, line.size) * 0.9) {
+      c.units.push(u);
+      c.x1 = Math.max(c.x1, u.box.x1);
+    } else cells.push({ units: [u], x0: u.box.x0, x1: u.box.x1 });
+  }
+  return cells;
+}
+
+/** Column bands: the x ranges of the cells, merged where they overlap. */
+function bandsOf(rows: Cell[][]): Array<[number, number]> {
+  const spans = rows.flat().map((c) => [c.x0, c.x1] as [number, number]);
+  spans.sort((a, b) => a[0] - b[0]);
+  const out: Array<[number, number]> = [];
+  for (const [a, b] of spans) {
+    const last = out.at(-1);
+    if (last && a <= last[1] + 1) last[1] = Math.max(last[1], b);
+    else out.push([a, b]);
+  }
+  return out;
+}
+
+/**
+ * Tables found from alignment: at least three consecutive rows of two or more cells, whose cells
+ * fall into the same two or more columns. Lines with one cell between rows continue the cells
+ * above (text wrapped inside a cell). Returns the line ranges and the grid of each.
+ */
+export interface Grid {
+  from: number;
+  to: number;
+  rows: Unit[][][];
+  /** What the grid really is: a table, a contents page (dot leaders and page numbers), or a list with its markers in a column. */
+  kind: 'table' | 'toc' | 'list';
+}
+
+const LEADERS = /(?:\.\s?){4,}|…{2,}|(?:·\s?){4,}/;
+const MARKER_CELL = /^\s*(?:[•◦▪▫‣⁃●○■□►▸➢✓✔–—−*-]|\(?(?:\d{1,3}|[a-zA-Z]|[ivxIVX]{1,5})[.)]?)\s*$/;
+
+export function findTables(lines: Line[]): Grid[] {
+  const out: Grid[] = [];
+  const cells = lines.map((l) => (l.rotated ? [] : cellsOf(l)));
+  let i = 0;
+  while (i < lines.length) {
+    if (cells[i].length < 2) {
+      i++;
+      continue;
+    }
+    // Grow a run of rows (and wrapped single-cell lines) that sit close below each other.
+    let j = i + 1;
+    while (j < lines.length && cells[j].length >= 1 && !lines[j].rotated) {
+      const prev = lines[j - 1];
+      const cur = lines[j];
+      const gap = prev.box.y0 - cur.box.y1;
+      if (gap > 1.3 * prev.size || cur.box.y1 > prev.box.y1 + 0.2 * prev.size) break;
+      if (Math.abs(cur.size - prev.size) > 0.35 * prev.size) break;
+      j++;
+    }
+    while (j > i && cells[j - 1].length < 2) j--;
+    const multi = [];
+    for (let k = i; k < j; k++) if (cells[k].length >= 2) multi.push(cells[k]);
+    const bands = bandsOf(multi);
+    const bandOf = (c: Cell) => bands.findIndex(([a, b]) => c.x0 >= a - 1 && c.x1 <= b + 1);
+    const distinct = multi.filter((row) => new Set(row.map(bandOf)).size === row.length).length;
+    if (multi.length >= 3 && bands.length >= 2 && bands.length <= 12 && distinct >= multi.length * 0.8) {
+      const rows: Unit[][][] = [];
+      for (let k = i; k < j; k++) {
+        const row = cells[k];
+        if (row.length >= 2 || !rows.length) {
+          const grid: Unit[][] = bands.map(() => []);
+          for (const c of row) grid[Math.max(0, bandOf(c))].push(...c.units);
+          rows.push(grid);
+        } else for (const c of row) rows.at(-1)![Math.max(0, bandOf(c))].push(...c.units);
+      }
+      const rowText = (row: Unit[][]) => row.map((c) => c.map((u) => u.text).join(' ')).join(' ');
+      const leaders = rows.filter((r) => LEADERS.test(rowText(r))).length;
+      const markers = rows.filter((r) => MARKER_CELL.test(r[0].map((u) => u.text).join(''))).length;
+      const kind = leaders >= rows.length * 0.6 ? 'toc' : markers === rows.length && rows[0][0].length ? 'list' : 'table';
+      out.push({ from: i, to: j, rows, kind });
+      i = j;
+    } else i++;
+  }
+  return out;
 }
 
 /** A list marker at the start of a line: a bullet glyph, or a number or letter with . or ). */
@@ -299,12 +402,58 @@ export function groupBlocks(page: number, units: Unit[]): Block[] {
     lines.push({ units: [u], box: u.box, size: u.size, rotated: u.rotated });
   }
   const blocks: Array<Block & { gap?: number }> = [];
-  for (const line of lines) {
+  const tables = new Map(findTables(lines).map((t) => [t.from, t]));
+  for (let li = 0; li < lines.length; li++) {
+    const line = lines[li];
+    const table = tables.get(li);
+    // A contents page or a list laid out in columns: one entry per row.
+    if (table && table.kind !== 'table') {
+      for (const row of table.rows) {
+        const units = row.flat();
+        blocks.push({
+          page,
+          lines: [{ units, box: units.map((u) => u.box).reduce(union), size: Math.max(...units.map((u) => u.size)), rotated: false }],
+          units,
+          box: units.map((u) => u.box).reduce(union),
+          size: Math.max(...units.map((u) => u.size)),
+          text: '',
+          bold: false,
+          rotated: false,
+          caps: false,
+          list: table.kind === 'list',
+          role: table.kind === 'toc' ? 'TOCI' : 'LI',
+          labelFirst: table.kind === 'list' && row[0].length === 1,
+        });
+      }
+      li = table.to - 1;
+      continue;
+    }
+    if (table) {
+      const tl = lines.slice(table.from, table.to);
+      const units = table.rows.flat(2);
+      blocks.push({
+        page,
+        lines: tl,
+        units: tl.flatMap((l) => l.units),
+        box: tl.map((l) => l.box).reduce(union),
+        size: Math.max(...units.map((u) => u.size)),
+        text: '',
+        bold: false,
+        rotated: false,
+        caps: false,
+        list: false,
+        role: 'Table',
+        rows: table.rows,
+      });
+      li = table.to - 1;
+      continue;
+    }
     const text = joinText(line.units);
     const caps = !line.rotated && text.length <= 80 && CAPS_HEADING.test(text);
     const marker = !line.rotated && !caps && (LIST_MARKER.test(text) || MARKER_ONLY.test(line.units[0].text));
     const b = blocks.at(-1);
-    if (b && !marker && !caps && !b.caps && !line.rotated && !b.rotated) {
+    // Rows of a grid (table, contents, list in columns) never take in the lines after them.
+    if (b && b.role !== 'Table' && b.role !== 'TOCI' && b.labelFirst === undefined && !marker && !caps && !b.caps && !line.rotated && !b.rotated) {
       const last = b.lines.at(-1)!;
       const gap = last.box.y0 - line.box.y1;
       const similar = Math.abs(line.size - b.size) <= 0.12 * b.size;
@@ -373,7 +522,7 @@ export function classify(pages: Array<{ blocks: Block[]; view: Box }>): void {
   const letters = (b: Block) => /\p{L}/u.test(b.text);
   // Headings are short, level, and do not read like a finished sentence.
   const headingLike = (b: Block) => !b.rotated && letters(b) && b.lines.length <= 3 && b.text.length <= 200 && !(b.text.length > 80 && /[.!?]$/.test(b.text));
-  const big = content.filter((b) => b.size >= body * 1.15 && headingLike(b));
+  const big = content.filter((b) => (b.role === 'P' || b.role === 'LI') && b.size >= body * 1.15 && headingLike(b));
   const sizes = [...new Set(big.map((b) => round(b.size)))].sort((a, b) => b - a).slice(0, 6);
   for (const b of big) {
     const level = Math.min(6, sizes.indexOf(round(b.size)) + 1);
@@ -468,6 +617,8 @@ export async function autoTag(bytes: Uint8Array, open: OpenPdf, onProgress?: (me
     lists: 0,
     listItems: 0,
     figures: 0,
+    tables: 0,
+    contents: 0,
     links: 0,
     fields: 0,
     artifacts: 0,
@@ -603,7 +754,8 @@ export async function autoTag(bytes: Uint8Array, open: OpenPdf, onProgress?: (me
     }
     items.sort((a, b) => a.at - b.at);
 
-    let list: { ref: PDFRef; kids: PDFArray } | undefined;
+    // The list or contents being filled, while consecutive items keep coming.
+    let list: { ref: PDFRef; kids: PDFArray; type: 'L' | 'TOC' } | undefined;
     const placed: Array<{ ref: PDFRef; top: number }> = [];
     for (const item of items) {
       if (item.figure) {
@@ -619,19 +771,51 @@ export async function autoTag(bytes: Uint8Array, open: OpenPdf, onProgress?: (me
         continue;
       }
       const b = item.block!;
+      if (b.role === 'Table' && b.rows) {
+        list = undefined;
+        // The first row is read as column headers, the usual layout; the tag editor can change it.
+        const t = elem('Table', docRef, pageRef);
+        docKids.push(t.ref);
+        placed.push({ ref: t.ref, top: item.top });
+        summary.tables++;
+        for (const [r, row] of b.rows.entries()) {
+          const tr = elem('TR', t.ref, pageRef);
+          t.kids.push(tr.ref);
+          for (const cell of row) {
+            const type = r === 0 ? 'TH' : 'TD';
+            const c = elem(type, tr.ref, pageRef, r === 0 ? { A: ctx.obj({ O: 'Table', Scope: 'Column' }) } : {});
+            tr.kids.push(c.ref);
+            writeUnits(cell, c, type);
+          }
+        }
+        continue;
+      }
+      if (b.role === 'TOCI') {
+        if (list?.type !== 'TOC') {
+          const l = elem('TOC', docRef, undefined);
+          docKids.push(l.ref);
+          placed.push({ ref: l.ref, top: item.top });
+          list = { ...l, type: 'TOC' };
+          summary.contents++;
+        }
+        const entry = elem('TOCI', list.ref, pageRef);
+        list.kids.push(entry.ref);
+        writeUnits(b.units, entry, 'TOCI');
+        continue;
+      }
       if (b.role === 'LI') {
-        if (!list) {
+        if (list?.type !== 'L') {
           const l = elem('L', docRef, undefined);
           docKids.push(l.ref);
           placed.push({ ref: l.ref, top: item.top });
-          list = l;
+          list = { ...l, type: 'L' };
           summary.lists++;
         }
         const li = elem('LI', list.ref, undefined);
         list.kids.push(li.ref);
         summary.listItems++;
         let units = b.units;
-        if (units.length > 1 && MARKER_ONLY.test(units[0].text)) {
+        if (units.length > 1 && (b.labelFirst || MARKER_ONLY.test(units[0].text))) {
           const lbl = elem('Lbl', li.ref, pageRef);
           li.kids.push(lbl.ref);
           lbl.kids.push(PDFNumber.of(wrap(plan.targets[units[0].target], 'Lbl', lbl.ref)));
@@ -724,6 +908,8 @@ export async function autoTag(bytes: Uint8Array, open: OpenPdf, onProgress?: (me
       s.headings && plural(s.headings, 'heading'),
       s.paragraphs && plural(s.paragraphs, 'paragraph'),
       s.lists && `${plural(s.lists, 'list')} (${plural(s.listItems, 'item')})`,
+      s.tables && plural(s.tables, 'table'),
+      s.contents && plural(s.contents, 'table of contents', 'tables of contents'),
       s.figures && plural(s.figures, 'figure'),
       s.links && plural(s.links, 'link'),
       s.fields && plural(s.fields, 'form field'),

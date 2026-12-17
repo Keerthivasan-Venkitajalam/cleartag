@@ -209,3 +209,17 @@ describe('batch triage', () => {
     expect(csv).not.toMatch(/\n=HYPERLINK/);
   });
 });
+
+describe('WCAG 2.2 conformance report', () => {
+  it('drops 4.1.1 and adds the six new criteria', async () => {
+    const a = await check('writer.pdf');
+    const rows = conformance(a.audit, featuresOf(a.model), '2.2');
+    expect(rows).toHaveLength(55);
+    expect(rows.some((r) => r.sc === '4.1.1')).toBe(false);
+    expect(rows.find((r) => r.sc === '2.5.7')?.conformance).toBe('Not Applicable');
+    // Ordered by number: 2.4.11 after 2.4.7, before 2.5.1.
+    const scs = rows.map((r) => r.sc);
+    expect(scs.indexOf('2.4.11')).toBe(scs.indexOf('2.4.7') + 1);
+    expect(acrHtml(a.audit, featuresOf(a.model), { name: 'w.pdf' }, '0.4.0', '2.2')).toContain('https://www.w3.org/TR/WCAG22/#');
+  });
+});

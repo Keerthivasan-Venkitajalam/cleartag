@@ -30,6 +30,8 @@ The tools that check them are Windows-only desktop programs, expensive plug-ins,
   - headings from type size and weight, and from numbered titles in capitals ("IV. METHODOLOGY"), with no skipped levels;
   - paragraphs from line spacing and alignment;
   - bullet and numbered lists, with the marker as `Lbl` when it is drawn separately;
+  - tables, from text aligned in columns: rows, cells, a header row with column scope, and text wrapped inside a cell kept in its cell;
+  - tables of contents (dot leaders and page numbers) as `TOC` entries, and lists whose numbers sit in their own column as lists, not tables;
   - figures with their bounding box;
   - links with the words under them (a citation inside a line gets just its own words), and internal links described by where they go ("Section 3");
   - form fields and other annotations attached to the tree, and tab order set to follow it;
@@ -55,7 +57,7 @@ The tools that check them are Windows-only desktop programs, expensive plug-ins,
 
   Then it checks the fixed copy again and shows before and after.
 - **Exports** an accessible single-file HTML version of the document, built from its tags (or rebuilt from the layout when it has none), and an HTML report that keeps automated results apart from what a person must still review.
-- **Accessibility Conformance Report (draft).** All 50 WCAG 2.1 Level A and AA criteria, each marked Supports, Partially Supports, Does Not Support, Not Applicable or Not Evaluated from the checks: the table procurement offices ask for, with the rows that need a person left plainly open.
+- **Accessibility Conformance Report (draft),** for WCAG 2.1 (what the ADA Title II rule and EN 301 549 name) or WCAG 2.2. All 50 (or 55) Level A and AA criteria, each marked Supports, Partially Supports, Does Not Support, Not Applicable or Not Evaluated from the checks: the table procurement offices ask for, with the rows that need a person left plainly open.
 - **Batch triage and Fix all.** Drop a folder's worth of PDFs to sort them by effort (rebuild, needs work, quick fixes, ready), then download a CSV or an HTML triage report. Hundreds of files take seconds, because only the structure is read. **Fix all** then tags the untagged ones and applies every fix that needs no person (title, language, field names, bookmarks, heading levels, tab order, link descriptions, metadata) to every file, shows failed checks before and after, and downloads the fixed files as one ZIP with the triage report. It never writes alt text or declares PDF/UA conformance: those need a person.
 - **Keyboard shortcut:** Alt+Shift+K checks the PDF in the current tab.
 
@@ -94,7 +96,7 @@ The IRS's own Form W-9 (March 2024) declares PDF/UA-1. ClearTag finds two real p
 
 Passing every automated check does not make a document accessible or legally compliant. The Matterhorn Protocol lists 47 failure conditions only a person can judge, and ClearTag keeps those as an explicit "needs a person" list, never counted as passed.
 
-**Not yet:** tables in automatic tagging (they come out as paragraphs; retag them by hand), OCR of scanned pages, contrast of non-text graphics (1.4.11), and comparison against veraPDF across a public corpus. See the [roadmap](#roadmap). The on-device alt-text drafts depend on the browser: they need Chrome's built-in model with image input, and the button only appears where the browser offers it (it did not on the machines this release was tested on).
+**Not yet:** tables with merged cells or several header rows (automatic tagging reads the first row as headers; retag the rest by hand), reading order across columns when a PDF draws them out of order, OCR of scanned pages, contrast of non-text graphics (1.4.11), and comparison against veraPDF across a public corpus. See the [roadmap](#roadmap). The on-device alt-text drafts depend on the browser: they need Chrome's built-in model with image input, and the button only appears where the browser offers it (it did not on the machines this release was tested on).
 
 ## Install
 
@@ -139,15 +141,17 @@ npm run fixtures       # rebuild test PDFs (LibreOffice for the tagged one)
 
 ## Roadmap
 
+Done in 0.4.0: tables, contents pages and column lists in automatic tagging; WCAG 2.2 conformance reports.
 Done in 0.3.0: automatic tagging of untagged PDFs, Fix all for a folder with a ZIP download, form field names, language detection.
 Done in 0.2.0: contrast from the rendered page, a tag editor (retag and reorder), batch triage, the conformance report, and on-device alt-text drafts.
 
-1. Tables in automatic tagging: rows and columns from ruling lines and text alignment, with header cells.
-2. Tag editor, part two: draw a box to tag content, mark it as an artifact, group items into lists.
-3. OCR for scanned pages, on the device.
-4. Contrast of non-text graphics (WCAG 1.4.11): chart lines, icons, form borders.
-5. Batch from a Canvas or Moodle course export.
-6. Agreement with veraPDF measured on public PDF/UA test corpora, published per release.
+1. Tables, part two: merged cells and header columns from ruling lines.
+2. Reading order across columns, for PDFs that draw their columns out of order.
+3. Tag editor, part two: draw a box to tag content, mark it as an artifact, group items into lists.
+4. OCR for scanned pages, on the device.
+5. Contrast of non-text graphics (WCAG 1.4.11): chart lines, icons, form borders.
+6. Batch from a Canvas or Moodle course export.
+7. Agreement with veraPDF measured on public PDF/UA test corpora, published per release.
 
 ## License
 

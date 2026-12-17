@@ -171,7 +171,7 @@ await page.click('#tab-reader');
 const first = await page.locator('#reader-list .ann').first().textContent();
 check(first.startsWith('Heading level 1'), `retagged element is announced as a heading (${first.slice(0, 40)})`);
 await page.click('#tab-export');
-const [acr] = await Promise.all([page.waitForEvent('download'), page.click('text=Download the conformance report')]);
+const [acr] = await Promise.all([page.waitForEvent('download'), page.click('text=WCAG 2.1 report')]);
 const acrPath = join(OUT, 'e2e-acr.html');
 await acr.saveAs(acrPath);
 const acrHtml = readFileSync(acrPath, 'utf8');

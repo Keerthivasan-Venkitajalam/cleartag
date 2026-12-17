@@ -23,7 +23,7 @@ import { zip } from '../../core/zip';
 
 installSpringEasings();
 
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const el = <K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -1013,15 +1013,24 @@ function renderExport() {
       rep,
     ),
   );
-  const acr = el('button', { type: 'button', class: 'ghost' }, 'Download the conformance report');
-  acr.addEventListener('click', () =>
-    download(new TextEncoder().encode(acrHtml(a, featuresOf(s.current.model), { name: s.name }, VERSION)), `${base}-conformance-report.html`, 'text/html'),
-  );
+  const acr = el('button', { type: 'button', class: 'ghost' }, 'WCAG 2.1 report');
+  const acr22 = el('button', { type: 'button', class: 'ghost' }, 'WCAG 2.2 report');
+  for (const [b, v] of [
+    [acr, '2.1'],
+    [acr22, '2.2'],
+  ] as const)
+    b.addEventListener('click', () =>
+      download(
+        new TextEncoder().encode(acrHtml(a, featuresOf(s.current.model), { name: s.name }, VERSION, v)),
+        `${base}-conformance-report-wcag${v.replace('.', '')}.html`,
+        'text/html',
+      ),
+    );
   items.push(
     card(
       'Accessibility Conformance Report (draft)',
-      'All 50 WCAG 2.1 Level A and AA criteria with Supports, Partially Supports, Does Not Support, Not Applicable or Not Evaluated, filled in from the checks. The format procurement offices ask for; finish the rows marked Not Evaluated by hand.',
-      acr,
+      'Every WCAG Level A and AA criterion with Supports, Partially Supports, Does Not Support, Not Applicable or Not Evaluated, filled in from the checks. The format procurement offices ask for; finish the rows marked Not Evaluated by hand. WCAG 2.1 is what the ADA Title II rule and EN 301 549 name; 2.2 is the current W3C standard.',
+      el('div', { class: 'button-row' }, acr, acr22),
     ),
   );
   const html = el('button', { type: 'button', class: 'ghost' }, 'Download the HTML version');

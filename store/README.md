@@ -17,12 +17,12 @@ What the Chrome Web Store, Microsoft Edge Add-ons and Firefox Add-ons forms ask 
 > ClearTag checks whether a PDF is accessible to people who use screen readers, and fixes what can be fixed safely, entirely on your computer.
 >
 > • Checks against PDF/UA (ISO 14289-1) requirements that software can decide, as listed in the Matterhorn Protocol, and related WCAG 2.1 criteria. Every result names its requirement and the pages it affects.
-> • Tags untagged PDFs automatically: headings, paragraphs, lists, figures, links and form fields from the layout, with running headers, footers and page numbers marked as artifacts. Pages look exactly the same.
+> • Tags untagged PDFs automatically: headings, paragraphs, lists, tables, contents pages, figures, links and form fields from the layout, with running headers, footers and page numbers marked as artifacts. Pages look exactly the same.
 > • Shows the reading order a screen reader follows as numbered boxes on the page, and outlines text and images that are not tagged at all.
 > • Measures text contrast on the rendered page and shows the exact ratio of every faint line.
 > • Retag and reorder elements in a simple tag editor.
 > • Checks a whole folder of PDFs at once, sorts them by the work each needs, and fixes them all in one go into a ZIP.
-> • Drafts an Accessibility Conformance Report (all WCAG 2.1 A and AA criteria) for procurement.
+> • Drafts an Accessibility Conformance Report (WCAG 2.1 or 2.2, Level A and AA) for procurement.
 > • Lists what a screen reader announces, element by element, and can read it aloud.
 > • Fixes the common problems without changing how pages look: title, language (detected from the text), heading levels, heading styles tagged as paragraphs, table header scope, link descriptions, form field names, tab order, alternative text for images and formulas, bookmarks and metadata. Then checks the fixed copy again.
 > • Exports an accessible HTML version of the document and a report that keeps automated results apart from what a person must review.

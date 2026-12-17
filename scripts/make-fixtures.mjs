@@ -116,6 +116,20 @@ if (want('untagged-rich')) {
       body(page, 666, '3. The council voted on the final list.');
       page.drawText('2.1 Parks', { x: 56, y: 630, size: 13, font: bold });
       body(page, 610, 'Six parks were renovated, with new play areas and lighting.');
+      // A table: a header row and three rows, columns separated by space, with rules.
+      const cols = [56, 220, 360];
+      const rows = [
+        ['Park', 'Work done', 'Cost'],
+        ['Riverside', 'New play area', '$120,000'],
+        ['Hill Street', 'Lighting', '$45,000'],
+        ['Oak Grove', 'Paths and benches', '$80,000'],
+      ];
+      rows.forEach((row, r) => {
+        const y = 570 - r * 20;
+        for (const [c, cell] of row.entries()) page.drawText(cell, { x: cols[c], y, size: 11, font: r === 0 ? bold : font });
+        page.drawLine({ start: { x: 52, y: y - 6 }, end: { x: 470, y: y - 6 }, thickness: 0.5 });
+      });
+      body(page, 470, 'All work finished before the summer.');
     } else {
       page.drawText('3. Feedback', { x: 56, y: 740, size: 16, font: bold });
       body(page, 716, 'Tell us what you think of this report.');

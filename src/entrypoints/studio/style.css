@@ -1187,3 +1187,8 @@ button:disabled {
 .batch-table td.n s {
   color: var(--muted);
 }
+.button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

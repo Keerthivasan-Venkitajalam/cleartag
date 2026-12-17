@@ -76,6 +76,18 @@ export function announcements(model: Model, idx?: TextIndex): Announcement[] {
   const visit = (n: StructNode, depth: number) => {
     const role = n.role || n.type;
     if (role === 'Artifact') return;
+    if (role === 'TOC') {
+      const entries = n.kids.filter((k) => k.role === 'TOCI').length;
+      out.push({ label: `Table of contents, ${entries} entr${entries === 1 ? 'y' : 'ies'}`, text: '', depth, page: n.page, mcs: [], node: n });
+      for (const k of n.kids) visit(k, depth + 1);
+      return;
+    }
+    if (role === 'TOCI' && !n.kids.some((k) => k.role === 'TOCI' || k.role === 'TOC')) {
+      const { text: t, mcs } = textOf(n, idx);
+      out.push({ label: 'Entry', text: t, depth, page: n.page ?? mcs[0]?.page, mcs, node: n });
+      for (const k of n.kids) inner(k, depth + 1);
+      return;
+    }
     if (CONTAINERS.has(role) || role === 'TR' || role === 'LI' || role === 'TOCI') {
       if (role === 'TR') out.push({ label: 'Row', text: '', depth, page: n.page, mcs: [], node: n });
       if (role === 'BlockQuote') out.push({ label: 'Block quote', text: '', depth, page: n.page, mcs: [], node: n });

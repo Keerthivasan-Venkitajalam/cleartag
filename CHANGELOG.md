@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-18
+
+### Added
+- Tables in automatic tagging: text aligned in two or more columns over three or more rows becomes a table, with a header row (column scope) and wrapped cell text kept in its cell.
+- Tables of contents (dot leaders and page numbers) become `TOC` and `TOCI`, announced as "Table of contents" with one entry per line.
+- Lists drawn with the number or bullet in its own column are tagged as lists with the marker as `Lbl`, not as tables.
+- WCAG 2.2 conformance report next to the WCAG 2.1 one: the six new criteria, and 4.1.1 left out as WCAG 2.2 does.
+
+### Changed
+- Empty table cells are no longer reported as empty tags.
+
 ## [0.3.0] - 2026-12-17
 
 ### Added
@@ -47,6 +58,7 @@ All notable changes to this project are documented here. The format follows
 - Exports: the fixed PDF, an accessible HTML version (from the tags, or rebuilt from the layout), and an HTML report.
 - Browser extension (Chrome, Edge, Firefox) with only `activeTab` and `storage`, and the same app as a website.
 
+[0.4.0]: https://github.com/Keerthivasan-Venkitajalam/cleartag/releases/tag/v0.4.0
 [0.3.0]: https://github.com/Keerthivasan-Venkitajalam/cleartag/releases/tag/v0.3.0
 [0.2.0]: https://github.com/Keerthivasan-Venkitajalam/cleartag/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Keerthivasan-Venkitajalam/cleartag/releases/tag/v0.1.0

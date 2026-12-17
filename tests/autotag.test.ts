@@ -1,7 +1,7 @@
 import { PDFDocument } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { fixAll, titleFromName } from '../src/core/autofix';
-import { autoTag, describeDest, insertAt } from '../src/core/autotag';
+import { autoTag, describeDest, findTables, insertAt } from '../src/core/autotag';
 import { fieldsOf, prettyName, suggestFieldNames } from '../src/core/forms';
 import { announcements } from '../src/core/html';
 import { allText, detectLanguage } from '../src/core/lang';
@@ -48,6 +48,12 @@ describe('automatic tagging', () => {
     expect(said).toContain('Graphic: ');
     expect(said).toContain('Link: budget.example.org');
     expect(said).toContain('Text field: ');
+    // The table: a header row and three rows of three cells.
+    expect(said).toContain('Table, 4 rows, 3 columns: ');
+    expect(said).toContain('Header (column): Work done');
+    expect(said).toContain('Cell: $45,000');
+    expect(said).toContain('Text: All work finished before the summer.');
+    expect(out.summary.tables).toBe(1);
     // Running header and "Page n of 3" are artifacts, on all three pages.
     expect(out.summary.pagination).toBe(6);
     expect(said.some((s) => s.includes('Annual Report 2026') || s.includes('Page 1 of 3'))).toBe(false);
@@ -143,5 +149,87 @@ describe('zip', () => {
     expect(s.startsWith('PK\u0003\u0004')).toBe(true);
     expect(s).toContain('a (2).pdf');
     expect(s.indexOf('PK\u0005\u0006')).toBe(z.length - 22);
+  });
+});
+
+describe('grids', () => {
+  const unit = (target: number, text: string, x: number, y: number, w = text.length * 5.5) => ({
+    target,
+    text,
+    box: { x0: x, y0: y - 2.4, x1: x + w, y1: y + 9.9 },
+    size: 11,
+    bold: false,
+    rotated: false,
+  });
+  const linesOf = (rows: Array<Array<[string, number]>>) =>
+    rows.map((row, r) => {
+      const units = row.map(([t, x], c) => unit(r * 10 + c, t, x, 700 - r * 16));
+      return {
+        units,
+        box: units
+          .map((u) => u.box)
+          .reduce((a, b) => ({ x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) })),
+        size: 11,
+        rotated: false,
+      };
+    });
+
+  it('finds a table, a contents page and a list laid out in columns', () => {
+    const table = findTables(
+      linesOf([
+        [
+          ['Name', 56],
+          ['Role', 200],
+          ['Since', 340],
+        ],
+        [
+          ['Ana', 56],
+          ['Chair', 200],
+          ['2021', 340],
+        ],
+        [
+          ['Ben', 56],
+          ['Treasurer', 200],
+          ['2023', 340],
+        ],
+      ]),
+    );
+    expect(table.map((t) => [t.kind, t.rows.length, t.rows[0].length])).toEqual([['table', 3, 3]]);
+    const toc = findTables(
+      linesOf([
+        [
+          ['1.1 Background . . . . . . . . . .', 56],
+          ['1', 500],
+        ],
+        [
+          ['1.2 Problem . . . . . . . . . . . .', 56],
+          ['3', 500],
+        ],
+        [
+          ['1.3 Approach . . . . . . . . . . . .', 56],
+          ['4', 500],
+        ],
+      ]),
+    );
+    expect(toc.map((t) => t.kind)).toEqual(['toc']);
+    const list = findTables(
+      linesOf([
+        [
+          ['1', 56],
+          ['Lock the characters first.', 90],
+        ],
+        [
+          ['2', 56],
+          ['Then the locations.', 90],
+        ],
+        [
+          ['3', 56],
+          ['Then the props.', 90],
+        ],
+      ]),
+    );
+    expect(list.map((t) => t.kind)).toEqual(['list']);
+    // Ordinary text with wide word gaps is not a table.
+    expect(findTables(linesOf([[['A single line of text', 56]], [['and another one', 56]], [['and a third', 56]]]))).toEqual([]);
   });
 });

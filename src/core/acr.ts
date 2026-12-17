@@ -70,6 +70,29 @@ const CRITERIA: Array<[string, string, 'A' | 'AA']> = [
   ['4.1.3', 'Status Messages', 'AA'],
 ];
 
+/** Added by WCAG 2.2 (October 2023), which also made 4.1.1 Parsing obsolete. */
+const CRITERIA_22: Array<[string, string, 'A' | 'AA']> = [
+  ['2.4.11', 'Focus Not Obscured (Minimum)', 'AA'],
+  ['2.5.7', 'Dragging Movements', 'AA'],
+  ['2.5.8', 'Target Size (Minimum)', 'AA'],
+  ['3.2.6', 'Consistent Help', 'A'],
+  ['3.3.7', 'Redundant Entry', 'A'],
+  ['3.3.8', 'Accessible Authentication (Minimum)', 'AA'],
+];
+
+export type WcagVersion = '2.1' | '2.2';
+
+const order = (sc: string) =>
+  sc
+    .split('.')
+    .map((n) => n.padStart(3, '0'))
+    .join('.');
+
+function criteriaFor(v: WcagVersion) {
+  if (v === '2.1') return CRITERIA;
+  return [...CRITERIA.filter(([sc]) => sc !== '4.1.1'), ...CRITERIA_22].sort((a, b) => order(a[0]).localeCompare(order(b[0])));
+}
+
 /** What the document contains that decides whether some criteria apply at all. */
 export interface Features {
   media: boolean;
@@ -101,12 +124,31 @@ export function featuresOf(model: Model): Features {
 /** Failures that mean nothing under the criterion can be relied on. */
 const BLOCKING = new Set(['structure-tree', 'encrypted', 'scanned', 'language', 'title']);
 
-export function conformance(a: Audit, f: Features): Criterion[] {
+export function conformance(a: Audit, f: Features, version: WcagVersion = '2.1'): Criterion[] {
   const by = new Map<string, CheckResult[]>();
   for (const c of a.results) for (const sc of c.wcag ?? []) (by.get(sc) ?? by.set(sc, []).get(sc)!).push(c);
   const na = (why: string) => ({ conformance: 'Not Applicable' as Conformance, remarks: why });
-  return CRITERIA.map(([sc, name, level]) => {
+  return criteriaFor(version).map(([sc, name, level]) => {
     const base = { sc, name, level };
+    // WCAG 2.2's new criteria, for a document.
+    if (sc === '2.5.7') return { ...base, ...na('Nothing in a PDF document is operated by dragging.') };
+    if (sc === '3.3.8') return { ...base, ...na('The document has no sign-in or other authentication step.') };
+    if (sc === '3.2.6') return { ...base, ...na('Applies to help offered across a set of web pages; a single document has none.') };
+    if (sc === '3.3.7')
+      return f.forms
+        ? { ...base, conformance: 'Not Evaluated', remarks: 'The document has form fields: check that nothing asks for the same information twice.' }
+        : { ...base, ...na('The document has no form fields.') };
+    if (sc === '2.4.11' || sc === '2.5.8')
+      return f.forms || f.links
+        ? {
+            ...base,
+            conformance: 'Not Evaluated',
+            remarks:
+              sc === '2.5.8'
+                ? 'Links and fields: check that each target is at least 24 by 24 CSS pixels at 100% zoom, or spaced so it is.'
+                : 'Focus is drawn by the PDF viewer; check that nothing in the document covers a focused link or field.',
+          }
+        : { ...base, ...na('The document has no links or form fields to focus or press.') };
     if (sc.startsWith('1.2.') || sc === '1.4.2' || sc === '2.2.2' || sc === '2.3.1') {
       if (!f.media) return { ...base, ...na('The document contains no audio, video or animation.') };
       return { ...base, conformance: 'Not Evaluated', remarks: 'The document contains media: check captions, descriptions and controls by hand.' };
@@ -143,10 +185,11 @@ export function conformance(a: Audit, f: Features): Criterion[] {
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
-export function acrHtml(a: Audit, f: Features, file: { name: string }, version: string): string {
-  const rows = conformance(a, f);
+export function acrHtml(a: Audit, f: Features, file: { name: string }, version: string, wcag: WcagVersion = '2.1'): string {
+  const rows = conformance(a, f, wcag);
+  const spec = wcag === '2.2' ? 'WCAG22' : 'WCAG21';
   const tally = (c: Conformance) => rows.filter((r) => r.conformance === c).length;
-  const table = (level: 'A' | 'AA') => `<h2>Table: WCAG 2.1 Level ${level}</h2>
+  const table = (level: 'A' | 'AA') => `<h2>Table: WCAG ${wcag} Level ${level}</h2>
 <table>
 <thead><tr><th scope="col">Criteria</th><th scope="col">Conformance Level</th><th scope="col">Remarks and Explanations</th></tr></thead>
 <tbody>
@@ -154,7 +197,7 @@ ${rows
   .filter((r) => r.level === level)
   .map(
     (r) =>
-      `<tr><th scope="row"><a href="https://www.w3.org/TR/WCAG21/#${slug(r.name)}">${r.sc} ${esc(r.name)}</a> (Level ${r.level})</th><td class="c-${slug(r.conformance)}">${r.conformance}</td><td>${esc(r.remarks)}</td></tr>`,
+      `<tr><th scope="row"><a href="https://www.w3.org/TR/${spec}/#${slug(r.name)}">${r.sc} ${esc(r.name)}</a> (Level ${r.level})</th><td class="c-${slug(r.conformance)}">${r.conformance}</td><td>${esc(r.remarks)}</td></tr>`,
   )
   .join('\n')}
 </tbody>
@@ -177,11 +220,11 @@ table{border-collapse:collapse;width:100%;margin:.5rem 0 2rem}th,td{border:1px s
 <body>
 <main>
 <h1>Accessibility Conformance Report (draft)</h1>
-<p class="meta">WCAG 2.1 Level A and AA · for one document</p>
+<p class="meta">WCAG ${wcag} Level A and AA · for one document${wcag === '2.1' ? ' · the standard named by the ADA Title II rule and EN 301 549' : ''}</p>
 <dl>
 <dt>Document</dt><dd>${esc(file.name)}${a.title ? ` (“${esc(a.title)}”)` : ''}, ${a.pageCount} page${a.pageCount === 1 ? '' : 's'}</dd>
 <dt>Report date</dt><dd>${date}</dd>
-<dt>Evaluation methods</dt><dd>Automated checks by ClearTag ${esc(version)} (PDF/UA-1 Matterhorn Protocol checkpoints and related WCAG 2.1 criteria; contrast measured from the rendered pages where shown). Criteria marked “Not Evaluated” need a person, ideally with a screen reader.</dd>
+<dt>Evaluation methods</dt><dd>Automated checks by ClearTag ${esc(version)} (PDF/UA-1 Matterhorn Protocol checkpoints and related WCAG criteria; contrast measured from the rendered pages where shown). Criteria marked “Not Evaluated” need a person, ideally with a screen reader.</dd>
 <dt>Summary</dt><dd>${tally('Supports')} supports · ${tally('Partially Supports')} partially supports · ${tally('Does Not Support')} does not support · ${tally('Not Evaluated')} not evaluated · ${tally('Not Applicable')} not applicable</dd>
 </dl>
 <p class="notice">This is a draft made by software. Fill in the “Not Evaluated” rows and check every remark before you publish it or send it to a buyer. Software checks can show a document fails; they can not show on their own that it conforms.</p>

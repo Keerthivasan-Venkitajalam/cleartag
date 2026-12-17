@@ -430,7 +430,10 @@ export function audit(model: Model, _mcText?: McText, encrypted = false, extras:
     }
 
     // Empty structure elements.
-    const empty = all.filter((n) => n.kids.length === 0 && n.mcids.length === 0 && n.objRefs.length === 0 && !n.alt && !n.actualText);
+    // Empty table cells are part of the grid, not empty tags.
+    const empty = all.filter(
+      (n) => n.kids.length === 0 && n.mcids.length === 0 && n.objRefs.length === 0 && !n.alt && !n.actualText && n.role !== 'TD' && n.role !== 'TH',
+    );
     if (empty.length)
       add({
         id: 'empty-tags',
