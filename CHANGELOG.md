@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-18
+
+### Added
+- Reading order from the layout in automatic tagging, for pages whose text frames are drawn out of order: columns are read top to bottom, then left to right, with full-width titles and footnotes in place. The drawing order is kept when it already reads sensibly, by columns or by rows (a step beside its description), and on rotated pages. Small pieces such as parts of a formula stay with the text drawn before them.
+- Table cells that span columns get `ColSpan`, and the first column becomes row headers (scope Row) when it is bold or labels beside numbers.
+
+### Fixed
+- Old tag marks inside reused drawings (form XObjects), left from a tagged original whose tags were lost, were left pointing nowhere after automatic tagging. They are cleared, as on the pages.
+- Text under a cell that spans columns could be left untagged.
+
 ## [0.4.0] - 2026-12-18
 
 ### Added
@@ -58,6 +68,7 @@ All notable changes to this project are documented here. The format follows
 - Exports: the fixed PDF, an accessible HTML version (from the tags, or rebuilt from the layout), and an HTML report.
 - Browser extension (Chrome, Edge, Firefox) with only `activeTab` and `storage`, and the same app as a website.
 
+[0.5.0]: https://github.com/Keerthivasan-Venkitajalam/cleartag/releases/tag/v0.5.0
 [0.4.0]: https://github.com/Keerthivasan-Venkitajalam/cleartag/releases/tag/v0.4.0
 [0.3.0]: https://github.com/Keerthivasan-Venkitajalam/cleartag/releases/tag/v0.3.0
 [0.2.0]: https://github.com/Keerthivasan-Venkitajalam/cleartag/releases/tag/v0.2.0

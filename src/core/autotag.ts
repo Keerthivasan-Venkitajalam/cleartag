@@ -1,7 +1,8 @@
-import { PDFArray, PDFBool, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, type PDFObject, PDFRef, PDFString } from 'pdf-lib';
+import { PDFArray, PDFBool, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, type PDFObject, PDFRef, PDFStream, PDFString } from 'pdf-lib';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { emptyScan, IDENTITY, type Matrix, multiply, type Resources, scanContent, tokenize, type Token, unitBox } from './content';
-import { joinStreams, pageContents, resourcesOf } from './model';
+import { decodeStream, joinStreams, pageContents, resourcesOf } from './model';
+import { betterOrder } from './order';
 import { type Box, runBox } from './text';
 
 // Tags an untagged PDF on this computer. Every drawing operation in the page content is wrapped,
@@ -27,6 +28,8 @@ export interface AutoTagSummary {
   tables: number;
   /** Contents pages (TOC). */
   contents: number;
+  /** Pages whose reading order was taken from the layout, not the drawing order. */
+  reordered: number;
   links: number;
   fields: number;
   artifacts: number;
@@ -262,6 +265,9 @@ export interface Block {
   artifact?: 'Header' | 'Footer';
   /** For a table: rows of cells, each cell the pieces of text in it (empty cells included). */
   rows?: Unit[][][];
+  /** For a table: column spans per cell (see Grid). */
+  spans?: number[][];
+  headerColumn?: boolean;
 }
 
 // ---------- tables ----------
@@ -307,6 +313,10 @@ export interface Grid {
   from: number;
   to: number;
   rows: Unit[][][];
+  /** Per row and column: how many columns the cell there spans (0: covered by the cell to its left). */
+  spans: number[][];
+  /** The first column holds row headers (bold, or words beside numbers). */
+  headerColumn: boolean;
   /** What the grid really is: a table, a contents page (dot leaders and page numbers), or a list with its markers in a column. */
   kind: 'table' | 'toc' | 'list';
 }
@@ -336,24 +346,65 @@ export function findTables(lines: Line[]): Grid[] {
     while (j > i && cells[j - 1].length < 2) j--;
     const multi = [];
     for (let k = i; k < j; k++) if (cells[k].length >= 2) multi.push(cells[k]);
-    const bands = bandsOf(multi);
-    const bandOf = (c: Cell) => bands.findIndex(([a, b]) => c.x0 >= a - 1 && c.x1 <= b + 1);
-    const distinct = multi.filter((row) => new Set(row.map(bandOf)).size === row.length).length;
+    // Columns come from the rows with the most cells; a cell over several of them (a heading over
+    // two columns) spans them.
+    const most = Math.max(0, ...multi.map((r) => r.length));
+    const full = multi.filter((r) => r.length === most);
+    const bands = bandsOf(full.length >= 2 ? full : multi);
+    const covers = (c: Cell) => {
+      const hit = bands.flatMap(([a, b], k) => (c.x0 < b + 1 && c.x1 > a - 1 ? [k] : []));
+      if (hit.length) return hit;
+      const mid = (c.x0 + c.x1) / 2;
+      let near = 0;
+      for (const [k, [a, b]] of bands.entries()) if (Math.abs((a + b) / 2 - mid) < Math.abs((bands[near][0] + bands[near][1]) / 2 - mid)) near = k;
+      return [near];
+    };
+    const distinct = multi.filter((row) => {
+      const all = row.flatMap(covers);
+      return new Set(all).size === all.length;
+    }).length;
     if (multi.length >= 3 && bands.length >= 2 && bands.length <= 12 && distinct >= multi.length * 0.8) {
       const rows: Unit[][][] = [];
+      const spans: number[][] = [];
       for (let k = i; k < j; k++) {
         const row = cells[k];
         if (row.length >= 2 || !rows.length) {
           const grid: Unit[][] = bands.map(() => []);
-          for (const c of row) grid[Math.max(0, bandOf(c))].push(...c.units);
+          const span = bands.map(() => 1);
+          for (const c of row) {
+            const hit = covers(c);
+            grid[hit[0]].push(...c.units);
+            if (hit.length > 1 && span[hit[0]] === 1) {
+              span[hit[0]] = hit.at(-1)! - hit[0] + 1;
+              for (let h = hit[0] + 1; h <= hit.at(-1)!; h++) span[h] = 0;
+            }
+          }
           rows.push(grid);
-        } else for (const c of row) rows.at(-1)![Math.max(0, bandOf(c))].push(...c.units);
+          spans.push(span);
+        } else for (const c of row) rows.at(-1)![covers(c)[0]].push(...c.units);
       }
+      // Row headers: the first column is bold where the rest is not, or words beside numbers.
+      const text = (us: Unit[]) =>
+        us
+          .map((u) => u.text)
+          .join(' ')
+          .trim();
+      const NUMBER = /^[\s$€£¥₹%+\-−–(),.:/\d]*\d[\s$€£¥₹%+\-−–(),.:/\d]*$/;
+      const body = rows.slice(1);
+      const firsts = body.map((r) => r[0]).filter((c) => c.length);
+      const rest = body.flatMap((r) => r.slice(1)).filter((c) => c.length);
+      const boldFirst = firsts.length >= 2 && firsts.every((c) => c.every((u) => u.bold)) && rest.some((c) => c.some((u) => !u.bold));
+      const wordsBesideNumbers =
+        firsts.length >= 2 &&
+        firsts.every((c) => !NUMBER.test(text(c))) &&
+        rest.length > 0 &&
+        rest.filter((c) => NUMBER.test(text(c))).length >= rest.length * 0.6;
+      const headerColumn = firsts.length >= body.length * 0.7 && (boldFirst || wordsBesideNumbers);
       const rowText = (row: Unit[][]) => row.map((c) => c.map((u) => u.text).join(' ')).join(' ');
       const leaders = rows.filter((r) => LEADERS.test(rowText(r))).length;
       const markers = rows.filter((r) => MARKER_CELL.test(r[0].map((u) => u.text).join(''))).length;
       const kind = leaders >= rows.length * 0.6 ? 'toc' : markers === rows.length && rows[0][0].length ? 'list' : 'table';
-      out.push({ from: i, to: j, rows, kind });
+      out.push({ from: i, to: j, rows, spans, headerColumn, kind });
       i = j;
     } else i++;
   }
@@ -444,6 +495,8 @@ export function groupBlocks(page: number, units: Unit[]): Block[] {
         list: false,
         role: 'Table',
         rows: table.rows,
+        spans: table.spans,
+        headerColumn: table.headerColumn,
       });
       li = table.to - 1;
       continue;
@@ -565,6 +618,41 @@ interface PagePlan {
   view: Box;
 }
 
+/**
+ * Old MCIDs inside form XObjects (left from a tagged original whose tree is gone) would sit inside
+ * the new tags and point nowhere: their openers become plain sequences, as on the pages.
+ */
+function stripFormMcids(doc: PDFDocument): number {
+  const ctx = doc.context;
+  const done = new Set<string>();
+  let n = 0;
+  const visit = (res: PDFDict | undefined, depth: number) => {
+    const xobjects = res?.lookupMaybe(PDFName.of('XObject'), PDFDict);
+    if (!xobjects || depth > 8) return;
+    for (const [, v] of xobjects.entries()) {
+      if (!(v instanceof PDFRef) || done.has(v.toString())) continue;
+      done.add(v.toString());
+      const stream = ctx.lookup(v);
+      if (!(stream instanceof PDFStream) || stream.dict.get(PDFName.of('Subtype'))?.toString() !== '/Form') continue;
+      const inner = stream.dict.lookupMaybe(PDFName.of('Resources'), PDFDict) ?? res;
+      const data = decodeStream(stream);
+      if (data) {
+        const strips = findTargets(data, resourcesOf(doc, inner)).filter((t) => t.kind === 'strip');
+        if (strips.length) {
+          const fresh = ctx.flateStream(insertAt(data, strips.map(STRIP)));
+          for (const [key, value] of stream.dict.entries())
+            if (!['Length', 'Filter', 'DecodeParms'].includes(key.decodeText())) fresh.dict.set(key, value);
+          ctx.assign(v, fresh);
+          n++;
+        }
+      }
+      visit(inner, depth + 1);
+    }
+  };
+  for (const page of doc.getPages()) visit(page.node.Resources(), 0);
+  return n;
+}
+
 /** An old MCID sequence opener, replaced by a plain one (its EMC stays). */
 const STRIP = (t: Target) => ({ at: t.start, to: t.end, text: '\n/Span BMC\n' });
 
@@ -572,6 +660,7 @@ const STRIP = (t: Target) => ({ at: t.start, to: t.end, text: '\n/Span BMC\n' })
 export async function autoTag(bytes: Uint8Array, open: OpenPdf, onProgress?: (message: string, fraction: number) => void): Promise<AutoTagResult> {
   const load = () => PDFDocument.load(bytes, { updateMetadata: false, throwOnInvalidObject: false });
   const first = await load();
+  stripFormMcids(first);
   if (first.isEncrypted) throw new Error('Encrypted PDFs can not be tagged here.');
   if (first.catalog.has(PDFName.of('StructTreeRoot'))) throw new Error('This PDF already has tags.');
 
@@ -608,6 +697,7 @@ export async function autoTag(bytes: Uint8Array, open: OpenPdf, onProgress?: (me
 
   // Pass two: write the tags into a fresh copy of the original.
   const doc = await load();
+  stripFormMcids(doc);
   const ctx = doc.context;
   const pageNodes = doc.getPages();
   const summary: AutoTagSummary = {
@@ -619,6 +709,7 @@ export async function autoTag(bytes: Uint8Array, open: OpenPdf, onProgress?: (me
     figures: 0,
     tables: 0,
     contents: 0,
+    reordered: 0,
     links: 0,
     fields: 0,
     artifacts: 0,
@@ -731,7 +822,7 @@ export async function autoTag(bytes: Uint8Array, open: OpenPdf, onProgress?: (me
     };
 
     // Elements of the page in drawing order: blocks by their first piece, figures where they are drawn.
-    type Item = { at: number; top: number; block?: Block; figure?: Target };
+    type Item = { at: number; top: number; box: Box; block?: Block; figure?: Target };
     const items: Item[] = [];
     const used = new Set<number>();
     for (const b of plan.blocks) {
@@ -741,7 +832,7 @@ export async function autoTag(bytes: Uint8Array, open: OpenPdf, onProgress?: (me
         for (const u of b.units) artifact(plan.targets[u.target], b.artifact);
         continue;
       }
-      items.push({ at: b.units[0].target, top: b.box.y1, block: b });
+      items.push({ at: b.units[0].target, top: b.box.y1, box: b.box, block: b });
     }
     const pageArea = (plan.view.x1 - plan.view.x0) * (plan.view.y1 - plan.view.y0);
     const hasText = plan.blocks.length > 0;
@@ -749,10 +840,30 @@ export async function autoTag(bytes: Uint8Array, open: OpenPdf, onProgress?: (me
       if (used.has(k)) continue;
       if (t.kind === 'strip') inserts.push(STRIP(t));
       else if ((t.kind === 'image' || t.kind === 'form') && t.box && isFigure(t.box, plan.view, pageArea, hasText))
-        items.push({ at: k, top: t.box.y1, figure: t });
+        items.push({ at: k, top: t.box.y1, box: t.box, figure: t });
       else artifact(t);
     }
     items.sort((a, b) => a.at - b.at);
+    // Pages whose frames are drawn out of reading order are read by their layout. Only
+    // substantial items decide and move; small pieces (parts of a formula, a stray mark) stay
+    // with the item drawn before them.
+    {
+      const substantial = (it: Item) => !!it.figure || (!!it.block && (it.block.role === 'Table' || /^H\d$/.test(it.block.role) || it.block.text.length >= 15));
+      const groups: Item[][] = [];
+      for (const it of items) {
+        if (substantial(it) || !groups.length) groups.push([it]);
+        else groups.at(-1)!.push(it);
+      }
+      const lead = (g: Item[]) => g.find(substantial) ?? g[0];
+      const texts = groups.filter((g) => lead(g).block && substantial(lead(g))).length;
+      // Rotated pages are left alone: their layout is not read upright in user space.
+      const upright = page.getRotation().angle % 360 === 0;
+      const better = texts >= 3 && upright ? betterOrder(groups.map((g) => lead(g).box)) : undefined;
+      if (better) {
+        items.splice(0, items.length, ...better.flatMap((k) => groups[k]));
+        summary.reordered++;
+      }
+    }
 
     // The list or contents being filled, while consecutive items keep coming.
     let list: { ref: PDFRef; kids: PDFArray; type: 'L' | 'TOC' } | undefined;
@@ -773,7 +884,8 @@ export async function autoTag(bytes: Uint8Array, open: OpenPdf, onProgress?: (me
       const b = item.block!;
       if (b.role === 'Table' && b.rows) {
         list = undefined;
-        // The first row is read as column headers, the usual layout; the tag editor can change it.
+        // The first row is read as column headers, the usual layout, and the first column as row
+        // headers when it looks like them; the tag editor can change either.
         const t = elem('Table', docRef, pageRef);
         docKids.push(t.ref);
         placed.push({ ref: t.ref, top: item.top });
@@ -781,11 +893,23 @@ export async function autoTag(bytes: Uint8Array, open: OpenPdf, onProgress?: (me
         for (const [r, row] of b.rows.entries()) {
           const tr = elem('TR', t.ref, pageRef);
           t.kids.push(tr.ref);
-          for (const cell of row) {
-            const type = r === 0 ? 'TH' : 'TD';
-            const c = elem(type, tr.ref, pageRef, r === 0 ? { A: ctx.obj({ O: 'Table', Scope: 'Column' }) } : {});
+          let last: { ref: PDFRef; kids: PDFArray; type: string } | undefined;
+          for (const [k, cell] of row.entries()) {
+            const span = b.spans?.[r]?.[k] ?? 1;
+            if (span === 0) {
+              // Under a cell that spans this column: any text here belongs to that cell.
+              if (cell.length && last) writeUnits(cell, last, last.type);
+              continue;
+            }
+            const scope = r === 0 ? 'Column' : k === 0 && b.headerColumn ? 'Row' : undefined;
+            const type = scope ? 'TH' : 'TD';
+            const attrs: Record<string, PDFObject> = { O: PDFName.of('Table') };
+            if (scope) attrs.Scope = PDFName.of(scope);
+            if (span > 1) attrs.ColSpan = PDFNumber.of(span);
+            const c = elem(type, tr.ref, pageRef, scope || span > 1 ? { A: ctx.obj(attrs) } : {});
             tr.kids.push(c.ref);
             writeUnits(cell, c, type);
+            last = { ...c, type };
           }
         }
         continue;
@@ -917,6 +1041,7 @@ export async function autoTag(bytes: Uint8Array, open: OpenPdf, onProgress?: (me
       .filter(Boolean)
       .join(', ')}`,
     `${plural(s.artifacts, 'decoration')} marked as artifacts${s.pagination ? `, including ${plural(s.pagination, 'running header, footer or page number', 'running headers, footers or page numbers')}` : ''}`,
+    ...(s.reordered ? [`Reading order taken from the layout on ${plural(s.reordered, 'page')}, where the drawing order mixed up the columns`] : []),
   ];
   return { bytes: out, summary, applied };
 }

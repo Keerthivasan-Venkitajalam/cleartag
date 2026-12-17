@@ -6,6 +6,7 @@ import { fieldsOf, prettyName, suggestFieldNames } from '../src/core/forms';
 import { announcements } from '../src/core/html';
 import { allText, detectLanguage } from '../src/core/lang';
 import { buildModel } from '../src/core/model';
+import { disorder, layoutOrder } from '../src/core/order';
 import { crc32, zip } from '../src/core/zip';
 import { sameDrawing } from './draw';
 import { check, fixture, openPdf } from './helpers';
@@ -161,9 +162,10 @@ describe('grids', () => {
     bold: false,
     rotated: false,
   });
-  const linesOf = (rows: Array<Array<[string, number]>>) =>
+  type Cells = Array<Array<[string, number, number?]>>;
+  const linesOf = (rows: Cells) =>
     rows.map((row, r) => {
-      const units = row.map(([t, x], c) => unit(r * 10 + c, t, x, 700 - r * 16));
+      const units = row.map(([t, x, w], c) => unit(r * 10 + c, t, x, 700 - r * 16, w));
       return {
         units,
         box: units
@@ -229,7 +231,63 @@ describe('grids', () => {
       ]),
     );
     expect(list.map((t) => t.kind)).toEqual(['list']);
+    // A heading over two columns spans them; words beside numbers make the first column row headers.
+    const spannedRows: Cells = [
+      [
+        ['Fund', 56],
+        ['Spending (millions)', 220, 180],
+      ],
+      [
+        ['2025', 220],
+        ['2026', 340],
+      ],
+      [
+        ['Parks', 56],
+        ['12.5', 220],
+        ['14.1', 340],
+      ],
+      [
+        ['Roads', 56],
+        ['30.2', 220],
+        ['28.9', 340],
+      ],
+      [
+        ['Schools', 56],
+        ['41.0', 220],
+        ['44.3', 340],
+      ],
+    ];
+    const spanned = findTables(linesOf(spannedRows));
+    expect(spanned.map((t) => [t.kind, t.rows.length, t.headerColumn])).toEqual([['table', 5, true]]);
+    expect(spanned[0].spans[0]).toEqual([1, 2, 0]);
+    expect(spanned[0].spans[2]).toEqual([1, 1, 1]);
     // Ordinary text with wide word gaps is not a table.
     expect(findTables(linesOf([[['A single line of text', 56]], [['and another one', 56]], [['and a third', 56]]]))).toEqual([]);
+  });
+});
+
+describe('reading order from the layout', () => {
+  it('reads a page whose columns are drawn out of order by its layout', async () => {
+    const bytes = fixture('columns.pdf');
+    const out = await autoTag(bytes, openPdf);
+    expect(await sameDrawing(bytes, out.bytes)).toBe(true);
+    expect(out.summary.reordered).toBe(1);
+    const a = await check(out.bytes);
+    const said = announcements(a.model, a.text).map((i) => i.text.split(':')[0]);
+    expect(said).toEqual(['Newsletter', 'Left one', 'Left two', 'Left three', 'Right one', 'Right two', 'Right three']);
+  });
+
+  it('keeps a drawing order that is already right', async () => {
+    const out = await autoTag(fixture('untagged-rich.pdf'), openPdf);
+    expect(out.summary.reordered).toBe(0);
+  });
+
+  it('orders boxes column by column, with full-width parts in place', () => {
+    const b = (x0: number, y1: number, x1: number, h = 30) => ({ x0, y0: y1 - h, x1, y1 });
+    // Title, two columns of two blocks each, a full-width footnote; given in a mixed-up order.
+    const boxes = [b(300, 600, 540), b(50, 700, 540), b(50, 600, 280), b(50, 100, 540), b(300, 500, 540), b(50, 500, 280)];
+    expect(layoutOrder(boxes)).toEqual([1, 2, 5, 0, 4, 3]);
+    expect(disorder([0, 1, 2, 3])).toBe(0);
+    expect(disorder([3, 2, 1, 0])).toBe(1);
   });
 });

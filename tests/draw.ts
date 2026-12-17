@@ -4,6 +4,18 @@ import { openPdf } from './helpers';
 // Also leave out font-loading dependencies, which pdf.js records wherever a font is first needed.
 const MARKED = new Set<number>([OPS.beginMarkedContent, OPS.beginMarkedContentProps, OPS.endMarkedContent, OPS.dependency]);
 
+/** An operation as text, without what pdf.js decides for itself. */
+function describe(fn: number, args: unknown): string {
+  return `${fn}:${JSON.stringify(args, (key, v) => {
+    // The running count of how often a cached image mask has been used so far.
+    if (key === 'count') return undefined;
+    if (ArrayBuffer.isView(v)) return (v as Uint8Array).length;
+    // Its names for loaded fonts (g_d3_f1) and cached image masks (mask_p6_11).
+    if (typeof v === 'string') return v.replace(/d\d+_/g, 'd_').replace(/^mask_p\d+_\d+$/, 'mask');
+    return v;
+  })}`;
+}
+
 /**
  * Whether two PDFs draw the same thing: pdf.js's operator lists, page by page, with marked-content
  * operators left out, must be identical (operators and their arguments).
@@ -17,10 +29,7 @@ export async function sameDrawing(a: Uint8Array, b: Uint8Array): Promise<true | 
       const strip = (l: { fnArray: number[]; argsArray: unknown[] }) => {
         const out: string[] = [];
         l.fnArray.forEach((fn, k) => {
-          if (!MARKED.has(fn))
-            out.push(
-              `${fn}:${JSON.stringify(l.argsArray[k], (_key, v) => (ArrayBuffer.isView(v) ? (v as Uint8Array).length : typeof v === 'string' ? v.replace(/d\d+_/g, 'd_') : v))}`,
-            );
+          if (!MARKED.has(fn)) out.push(describe(fn, l.argsArray[k]));
         });
         return out;
       };

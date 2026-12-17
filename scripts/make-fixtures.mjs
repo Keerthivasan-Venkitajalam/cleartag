@@ -3,6 +3,7 @@
 //   contrast.pdf  – pdf-lib, text in colors above and below the WCAG contrast minimums
 //   untagged-rich.pdf – pdf-lib, no tags, three pages with a running header and page numbers,
 //                   headings, bullet and numbered lists, an image, an inline link and a form field
+//   columns.pdf   – pdf-lib, no tags, two columns whose frames are drawn out of reading order
 //   writer.pdf    – a tagged PDF exported by LibreOffice from tests/fixtures/source.html, with
 //                   deliberate problems (a skipped heading level, an image without alt text)
 // The Typst PDF/UA file (typst-ua.pdf) is copied from Chat2PDF's test output when present.
@@ -140,6 +141,41 @@ if (want('untagged-rich')) {
   }
   writeFileSync(join(OUT, 'untagged-rich.pdf'), await doc.save({ useObjectStreams: false }));
   console.log('untagged-rich.pdf');
+}
+
+// ---- columns.pdf: a two-column page whose text frames are drawn out of reading order ----
+if (want('columns')) {
+  const doc = await PDFDocument.create({ updateMetadata: false });
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const bold = await doc.embedFont(StandardFonts.HelveticaBold);
+  const page = doc.addPage([595, 842]);
+  const left = [
+    ['Left one: the library opens', 'its new branch in March, with', 'longer hours on weekends.'],
+    ['Left two: volunteers are', 'welcome to help with the', 'opening day.'],
+    ['Left three: parking is free', 'for the first month.'],
+  ];
+  const right = [
+    ['Right one: the bus routes', 'now reach the east side,', 'every fifteen minutes.'],
+    ['Right two: the night bus', 'runs until one in the', 'morning on Fridays.'],
+    ['Right three: tickets can be', 'bought on the phone app.'],
+  ];
+  // Frame by frame in the wrong order, as layout programs can: the right column, then the
+  // title, then the left column.
+  const column = (paras, x) => {
+    let y = 720;
+    for (const p of paras) {
+      for (const line of p) {
+        page.drawText(line, { x, y, size: 11, font });
+        y -= 14;
+      }
+      y -= 12;
+    }
+  };
+  column(right, 310);
+  page.drawText('Newsletter', { x: 56, y: 770, size: 24, font: bold });
+  column(left, 56);
+  writeFileSync(join(OUT, 'columns.pdf'), await doc.save({ useObjectStreams: false }));
+  console.log('columns.pdf');
 }
 
 /** A small bar chart as a PNG (RGB, no filtering), so the fixture has a real picture. */
