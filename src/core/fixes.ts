@@ -1,6 +1,7 @@
 import { PDFArray, PDFBool, PDFDict, PDFHexString, PDFName, PDFNumber, type PDFObject, PDFRef, PDFString } from 'pdf-lib';
 import { type FixId, headingStyleProblems } from './checks';
 import { fieldsOf, setFieldNames } from './forms';
+import { artifactDecorations, elementsToArtifacts } from './tagbox';
 import { type McText, type Model, nodeKey, nodeText, type StructNode, text, xmpOf } from './model';
 
 // Repairs that change only structure and metadata objects, never the drawn content, so the
@@ -24,6 +25,8 @@ export interface FixInput {
 export interface TagEdit {
   /** New standard structure type. */
   role?: string;
+  /** Decoration, not content: its marked content becomes an artifact and it leaves the tree. */
+  artifact?: boolean;
   /** Places to move among its siblings: negative is earlier in the reading order. */
   move?: number;
 }
@@ -70,6 +73,14 @@ export async function applyFixes(model: Model, input: FixInput): Promise<FixResu
     const { retagged, moved } = applyEdits(model, input.edits);
     if (retagged) applied.push(`${retagged} element${retagged > 1 ? 's' : ''} retagged by hand`);
     if (moved) applied.push(`${moved} element${moved > 1 ? 's' : ''} moved in the reading order`);
+    const byKey = new Map(model.all.map((n) => [nodeKey(model, n), n]));
+    const decor = [...input.edits].filter(([, e]) => e.artifact).flatMap(([k]) => byKey.get(k) ?? []);
+    const n = decor.length ? elementsToArtifacts(model, decor) : 0;
+    if (n) applied.push(`${n} element${n > 1 ? 's' : ''} marked as decoration`);
+  }
+  if (f.has('decorations')) {
+    const n = artifactDecorations(doc);
+    if (n) applied.push(`${n} untagged line${n > 1 ? 's, fills or shadings' : ', fill or shading'} marked as decoration`);
   }
   if (f.has('heading-styles')) {
     const n = remapHeadingStyles(model);

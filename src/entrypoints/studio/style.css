@@ -1192,3 +1192,53 @@ button:disabled {
   flex-wrap: wrap;
   gap: 8px;
 }
+
+/* ---------- tagging areas by hand ---------- */
+.overlay.drawing-mode {
+  cursor: crosshair;
+  touch-action: none;
+}
+.overlay.drawing-mode .box {
+  pointer-events: none;
+}
+.box.drawing,
+.box.area {
+  border: 2px dashed var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  cursor: default;
+}
+.box.area .area-label {
+  position: absolute;
+  left: -2px;
+  top: -20px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.area-popover {
+  position: fixed;
+  z-index: 20;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: 340px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.area-popover p {
+  margin: 0;
+  width: 100%;
+  font-size: 13px;
+  color: var(--muted);
+}
+.toggle-button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-ink);
+}

@@ -18,6 +18,8 @@ export interface PageLayers {
   untagged: Box[];
   /** Text below the contrast minimum, with its measured ratio. */
   contrast: Array<{ box: Box; label: string; soft: boolean }>;
+  /** Areas drawn to be tagged, waiting to be applied. */
+  areas?: Array<{ box: Box; label: string }>;
 }
 
 export class PageView {
@@ -27,6 +29,11 @@ export class PageView {
   private task?: RenderTask;
   private token = 0;
   onSelect?: (ref: number) => void;
+  /** Called with a rectangle in PDF user space when an area is drawn in drawing mode. */
+  onDraw?: (rect: Box, at: { x: number; y: number }) => void;
+  /** Drawing mode: dragging on the page draws an area instead of selecting. */
+  drawing = false;
+  private viewport?: { convertToPdfPoint(x: number, y: number): number[] };
 
   constructor(private host: HTMLElement) {
     this.frame.className = 'page-frame';
@@ -35,8 +42,48 @@ export class PageView {
     this.frame.append(this.canvas, this.overlay);
     host.replaceChildren(this.frame);
     this.overlay.addEventListener('click', (e) => {
+      if (this.drawing) return;
       const el = (e.target as HTMLElement).closest<HTMLElement>('[data-ref]');
       if (el) this.onSelect?.(Number(el.dataset.ref));
+    });
+    // Drawing an area: drag a rectangle over the page.
+    let start: { x: number; y: number } | undefined;
+    let ghost: HTMLElement | undefined;
+    const point = (e: PointerEvent) => {
+      const r = this.overlay.getBoundingClientRect();
+      return { x: Math.max(0, Math.min(r.width, e.clientX - r.left)), y: Math.max(0, Math.min(r.height, e.clientY - r.top)) };
+    };
+    this.overlay.addEventListener('pointerdown', (e) => {
+      if (!this.drawing || e.button !== 0) return;
+      e.preventDefault();
+      start = point(e);
+      this.overlay.setPointerCapture(e.pointerId);
+      ghost = document.createElement('div');
+      ghost.className = 'box drawing';
+      this.overlay.append(ghost);
+    });
+    this.overlay.addEventListener('pointermove', (e) => {
+      if (!start || !ghost) return;
+      const p = point(e);
+      Object.assign(
+        ghost.style,
+        px({ left: Math.min(start.x, p.x), top: Math.min(start.y, p.y), width: Math.abs(p.x - start.x), height: Math.abs(p.y - start.y) }),
+      );
+    });
+    this.overlay.addEventListener('pointerup', (e) => {
+      if (!start) return;
+      const p = point(e);
+      const s0 = start;
+      start = undefined;
+      ghost?.remove();
+      if (Math.abs(p.x - s0.x) < 6 || Math.abs(p.y - s0.y) < 6 || !this.viewport) return;
+      const [ax, ay] = this.viewport.convertToPdfPoint(s0.x, s0.y);
+      const [bx, by] = this.viewport.convertToPdfPoint(p.x, p.y);
+      const r = this.overlay.getBoundingClientRect();
+      this.onDraw?.(
+        { x0: Math.min(ax, bx), y0: Math.min(ay, by), x1: Math.max(ax, bx), y1: Math.max(ay, by) },
+        { x: r.left + Math.max(s0.x, p.x), y: r.top + Math.max(s0.y, p.y) },
+      );
     });
   }
 
@@ -60,6 +107,8 @@ export class PageView {
     const width = Math.max(280, this.host.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight) - 2);
     const scale = width / base.width;
     const viewport = page.getViewport({ scale });
+    this.viewport = viewport;
+    this.overlay.classList.toggle('drawing-mode', this.drawing);
     const ratio = Math.min(2, window.devicePixelRatio || 1);
     this.canvas.width = Math.floor(viewport.width * ratio);
     this.canvas.height = Math.floor(viewport.height * ratio);
@@ -110,6 +159,17 @@ export class PageView {
         el.append(badge);
         nodes.push(el);
       }
+    for (const a of layers.areas ?? []) {
+      const el = document.createElement('div');
+      el.className = 'box area';
+      Object.assign(el.style, px(rect(a.box)));
+      el.title = a.label;
+      const tag = document.createElement('span');
+      tag.className = 'area-label';
+      tag.textContent = a.label;
+      el.append(tag);
+      nodes.push(el);
+    }
     this.overlay.replaceChildren(...nodes);
     this.overlay.querySelector('.active')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     page.cleanup();

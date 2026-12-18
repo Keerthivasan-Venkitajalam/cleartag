@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - 2026-12-18
+
+### Added
+- **Tag an area**: in a tagged PDF, drag a box on the page around untagged text or images and choose what it is (paragraph, heading, figure, caption, note or decoration). The new element goes into the reading order after the element above it, and the page draws exactly as before.
+- **Mark as decoration** in the tag editor: an element's content becomes an artifact and the element leaves the structure tree.
+- A fix that marks untagged lines, fills and shading in a tagged PDF as decoration, also applied by batch Fix all. Untagged text and images are left for a person.
+
 ## [0.5.0] - 2026-12-18
 
 ### Added
@@ -68,6 +75,7 @@ All notable changes to this project are documented here. The format follows
 - Exports: the fixed PDF, an accessible HTML version (from the tags, or rebuilt from the layout), and an HTML report.
 - Browser extension (Chrome, Edge, Firefox) with only `activeTab` and `storage`, and the same app as a website.
 
+[0.6.0]: https://github.com/Keerthivasan-Venkitajalam/cleartag/releases/tag/v0.6.0
 [0.5.0]: https://github.com/Keerthivasan-Venkitajalam/cleartag/releases/tag/v0.5.0
 [0.4.0]: https://github.com/Keerthivasan-Venkitajalam/cleartag/releases/tag/v0.4.0
 [0.3.0]: https://github.com/Keerthivasan-Venkitajalam/cleartag/releases/tag/v0.3.0

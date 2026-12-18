@@ -25,7 +25,8 @@ export type FixId =
   | 'figure-alt'
   | 'pdfua-id'
   | 'auto-tag'
-  | 'field-names';
+  | 'field-names'
+  | 'decorations';
 
 export interface CheckResult {
   id: string;
@@ -144,6 +145,11 @@ export function audit(model: Model, _mcText?: McText, encrypted = false, extras:
       wcag: ['1.3.1'],
       pages: untaggedPages,
       count: untaggedOps,
+      // Lines, fills and shading drawn outside the tags can be marked as decoration safely.
+      fix:
+        untaggedOps > pages.reduce((s, p) => s + p.scan.untaggedText + p.scan.imageBoxes.filter((b) => b.mcid === undefined && !b.artifact).length, 0)
+          ? 'decorations'
+          : undefined,
     });
 
   // MCIDs drawn but not in the tree, and referenced but not drawn.

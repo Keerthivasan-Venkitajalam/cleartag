@@ -72,7 +72,7 @@ const PAINT_PATH = new Set(['S', 's', 'f', 'F', 'f*', 'B', 'B*', 'b', 'b*']);
  * The operations of a content stream that need tagging, in drawing order. Anything already
  * inside an artifact or an MCID sequence is left alone.
  */
-export function findTargets(data: Uint8Array, res: Resources, fonts: FontLookup = () => undefined): Target[] {
+export function findTargets(data: Uint8Array, res: Resources, fonts: FontLookup = () => undefined, keepMcids = false): Target[] {
   const out: Target[] = [];
   let ctm: Matrix = IDENTITY;
   let font = '';
@@ -111,8 +111,12 @@ export function findTargets(data: Uint8Array, res: Resources, fonts: FontLookup 
       else {
         // The document has no structure tree, so an MCID here belongs to nothing: make the sequence
         // plain, and tag what it contains like everything else.
-        if (hasMcid && !blocked()) out.push({ kind: 'strip', start: s, end: t.end });
-        mc.push('plain');
+        // In a tagged document (keepMcids) that content is tagged already: leave it alone.
+        if (hasMcid && keepMcids) mc.push('skip');
+        else {
+          if (hasMcid && !blocked()) out.push({ kind: 'strip', start: s, end: t.end });
+          mc.push('plain');
+        }
       }
     } else if (op === 'EMC') mc.pop();
     else if (SHOW.has(op)) {
@@ -176,7 +180,7 @@ export function insertAt(data: Uint8Array, inserts: Array<{ at: number; text: st
 
 // ---------- reading the first pass ----------
 
-interface Unit {
+export interface Unit {
   target: number;
   text: string;
   box: Box;
@@ -195,7 +199,11 @@ interface PassOneItem {
   hasEOL?: boolean;
 }
 
-async function readUnits(pdf: PDFDocumentProxy, pageIndex: number, targets: Target[]) {
+/**
+ * Text and position of the targets numbered in a first pass (target k carries MCID offset + k),
+ * read with pdf.js.
+ */
+export async function readUnits(pdf: PDFDocumentProxy, pageIndex: number, targets: Target[], offset = 0) {
   const page = await pdf.getPage(pageIndex + 1);
   const view = page.view;
   const content = await page.getTextContent({ includeMarkedContent: true } as never);
@@ -231,7 +239,7 @@ async function readUnits(pdf: PDFDocumentProxy, pageIndex: number, targets: Targ
   const units: Unit[] = [];
   for (const [k, t] of targets.entries()) {
     if (t.kind !== 'text' && !(t.kind === 'form' && t.formText)) continue;
-    const f = found.get(k);
+    const f = found.get(offset + k);
     if (!f?.box || !f.text.trim()) continue;
     units.push({ target: k, text: f.text.replace(/\s+/g, ' '), box: f.box, size: f.size, bold: !!t.bold, rotated: f.rotated });
   }
@@ -653,7 +661,7 @@ function stripFormMcids(doc: PDFDocument): number {
 }
 
 /** An old MCID sequence opener, replaced by a plain one (its EMC stays). */
-const STRIP = (t: Target) => ({ at: t.start, to: t.end, text: '\n/Span BMC\n' });
+export const STRIP = (t: Target) => ({ at: t.start, to: t.end, text: '\n/Span BMC\n' });
 
 /** Tags an untagged PDF. Throws if it is already tagged or can not be read. */
 export async function autoTag(bytes: Uint8Array, open: OpenPdf, onProgress?: (message: string, fraction: number) => void): Promise<AutoTagResult> {
@@ -1162,7 +1170,7 @@ export function describeDest(doc: PDFDocument, d: PDFObject | undefined): string
 }
 
 /** Which of a page's fonts are bold, by resource name. */
-function fontLookup(res: PDFDict | undefined): FontLookup {
+export function fontLookup(res: PDFDict | undefined): FontLookup {
   const fonts = res?.lookupMaybe(PDFName.of('Font'), PDFDict);
   const cache = new Map<string, { bold: boolean } | undefined>();
   return (name) => {

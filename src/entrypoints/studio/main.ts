@@ -12,6 +12,7 @@ import { type Announcement, announcements, toHtml } from '../../core/html';
 import { buildModel, type McRef, nodeKey, type StructNode } from '../../core/model';
 import { allText, detectLanguage } from '../../core/lang';
 import { reportHtml } from '../../core/report';
+import { type Area, tagAreas } from '../../core/tagbox';
 import type { Box } from '../../core/text';
 import { aiStatus, cropRegion, draftAlt } from '../../ui/ai';
 import { measureContrast } from '../../ui/contrast';
@@ -23,7 +24,7 @@ import { zip } from '../../core/zip';
 
 installSpringEasings();
 
-const VERSION = '0.5.0';
+const VERSION = '0.6.0';
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const el = <K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -58,6 +59,8 @@ interface State {
   overlays: Map<number, PageLayers>;
   /** Tag edits made by hand, applied with the fixes (always to the original file). */
   edits: Map<string, TagEdit>;
+  /** Areas drawn on the page to tag what they take in, applied with the fixes. */
+  areas: Array<Area & { label: string }>;
 }
 
 let state: State | undefined;
@@ -112,7 +115,7 @@ async function load(bytes: Uint8Array, name: string) {
   try {
     if (!isPdf(bytes)) throw new Error('This file does not start like a PDF.');
     const analysis = await analyze(bytes, openPdf, (m) => ($('busy-msg').textContent = m));
-    state = { name, source: bytes, original: bytes, current: analysis, applied: [], page: 0, items: [], overlays: new Map(), edits: new Map() };
+    state = { name, source: bytes, original: bytes, current: analysis, applied: [], page: 0, items: [], overlays: new Map(), edits: new Map(), areas: [] };
     backToBatch = from === 'batch';
     document.title = `${name} – ClearTag`;
     present();
@@ -157,13 +160,16 @@ function present() {
   renderReader();
   renderFix();
   renderExport();
+  // Areas can be tagged by hand in tagged documents (untagged ones are tagged automatically first).
+  drawButton.hidden = !a.audit.tagged || a.encrypted;
+  if (drawButton.hidden && view.drawing) setDrawing(false);
   renderPage();
 }
 
 function buildOverlays(s: State) {
   const out = new Map<number, PageLayers>();
   const idx = s.current.text;
-  const get = (p: number) => out.get(p) ?? out.set(p, { boxes: [], untagged: [], contrast: [] }).get(p)!;
+  const get = (p: number) => out.get(p) ?? out.set(p, { boxes: [], untagged: [], contrast: [], areas: [] }).get(p)!;
   let order = 0;
   s.items.forEach((item, ref) => {
     if (!item.mcs.length) return;
@@ -184,6 +190,7 @@ function buildOverlays(s: State) {
     s.current.model.pages.forEach((p, i) => {
       for (const b of p.scan.imageBoxes) if (b.mcid === undefined && !b.artifact) get(i).untagged.push(b);
     });
+  for (const a of s.areas) get(a.page).areas?.push({ box: a.rect, label: a.label });
   for (const f of s.current.extras.contrast?.failing ?? [])
     get(f.page).contrast.push({
       box: f.box,
@@ -296,6 +303,7 @@ async function runAutoTag() {
       autoTagged: result.applied,
       applied: result.applied,
       edits: new Map(),
+      areas: [],
       items: [],
       overlays: new Map(),
     };
@@ -530,11 +538,12 @@ function showEditor(i: number) {
     const parts: string[] = [];
     if (e?.role && e.role !== node.role) parts.push(`will be tagged ${e.role}`);
     if (e?.move) parts.push(`will move ${Math.abs(e.move)} place${Math.abs(e.move) > 1 ? 's' : ''} ${e.move < 0 ? 'earlier' : 'later'}`);
+    if (e?.artifact) parts.push('will become decoration, skipped by screen readers');
     note.textContent = parts.length ? `Pending: ${parts.join(', ')}.` : 'Changes wait until you apply them.';
   };
   const update = (patch: TagEdit) => {
     const next = { ...(s.edits.get(key) ?? {}), ...patch };
-    if ((!next.role || next.role === node.role) && !next.move) s.edits.delete(key);
+    if ((!next.role || next.role === node.role) && !next.move && !next.artifact) s.edits.delete(key);
     else s.edits.set(key, next);
     li.classList.toggle('edited', s.edits.has(key));
     describe();
@@ -543,7 +552,13 @@ function showEditor(i: number) {
   select.addEventListener('change', () => update({ role: select.value }));
   up.addEventListener('click', () => update({ move: (s.edits.get(key)?.move ?? 0) - 1 }));
   down.addEventListener('click', () => update({ move: (s.edits.get(key)?.move ?? 0) + 1 }));
-  const box = el('div', { class: 'editor' }, el('label', { class: 'editor-tag' }, el('span', {}, 'Tag'), select), up, down, note);
+  const decor = el('button', { type: 'button', class: 'ghost small' }, edit.artifact ? 'Keep as content' : 'Mark as decoration');
+  decor.title = 'Decoration (an artifact) is skipped by screen readers: use it for ornaments, repeated logos and rules.';
+  decor.addEventListener('click', () => {
+    update({ artifact: !s.edits.get(key)?.artifact });
+    decor.textContent = s.edits.get(key)?.artifact ? 'Keep as content' : 'Mark as decoration';
+  });
+  const box = el('div', { class: 'editor' }, el('label', { class: 'editor-tag' }, el('span', {}, 'Tag'), select), up, down, decor, note);
   box.addEventListener('click', (e) => e.stopPropagation());
   describe();
   li.append(box);
@@ -553,7 +568,7 @@ function renderEditBar() {
   const s = state!;
   const bar = document.getElementById('edit-bar');
   if (!bar) return;
-  const n = s.edits.size;
+  const n = s.edits.size + s.areas.length;
   if (!n) {
     bar.replaceChildren();
     bar.hidden = true;
@@ -568,11 +583,16 @@ function renderEditBar() {
   const discard = el('button', { type: 'button', class: 'ghost small' }, 'Discard');
   discard.addEventListener('click', () => {
     s.edits.clear();
+    s.areas = [];
+    state!.overlays = buildOverlays(state!);
+    renderPage();
     for (const li of document.querySelectorAll('#reader-list .edited')) li.classList.remove('edited');
     renderEditBar();
     if (s.selected !== undefined) showEditor(s.selected);
   });
   bar.replaceChildren(el('span', {}, `${n} tag edit${n > 1 ? 's' : ''} waiting.`), apply, discard);
+  const editBar = document.getElementById('edit-bar');
+  if (editBar) editBar.hidden = false;
 }
 
 function selectAnnouncement(i: number, fromPage: boolean) {
@@ -627,7 +647,7 @@ function renderPage() {
   $('page-label').textContent = `Page ${s.page + 1} of ${n}`;
   $<HTMLButtonElement>('prev').disabled = s.page === 0;
   $<HTMLButtonElement>('next').disabled = s.page >= n - 1;
-  const layers = s.overlays.get(s.page) ?? { boxes: [], untagged: [], contrast: [] };
+  const layers = s.overlays.get(s.page) ?? { boxes: [], untagged: [], contrast: [], areas: [] };
   view.show(s.current.pdf, s.page, layers, {
     order: $<HTMLInputElement>('show-order').checked,
     untagged: $<HTMLInputElement>('show-untagged').checked,
@@ -646,6 +666,85 @@ $('next').addEventListener('click', () => goToPage((state?.page ?? 0) + 1));
 $('show-order').addEventListener('change', renderPage);
 $('show-untagged').addEventListener('change', renderPage);
 $('show-contrast').addEventListener('change', renderPage);
+
+// ---------- tagging an area by hand ----------
+
+const drawButton = $<HTMLButtonElement>('draw-area');
+const AREA_ROLES: Array<[string, string]> = [
+  ['P', 'Paragraph'],
+  ['H1', 'Heading 1'],
+  ['H2', 'Heading 2'],
+  ['H3', 'Heading 3'],
+  ['H4', 'Heading 4'],
+  ['Figure', 'Figure'],
+  ['Caption', 'Caption'],
+  ['Note', 'Note'],
+  ['Artifact', 'Decoration (skipped by screen readers)'],
+];
+
+function setDrawing(on: boolean) {
+  view.drawing = on;
+  drawButton.setAttribute('aria-pressed', String(on));
+  drawButton.textContent = on ? 'Drawing: drag on the page' : 'Tag an area';
+  closeAreaPopover();
+  renderPage();
+}
+drawButton.addEventListener('click', () => setDrawing(!view.drawing));
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && view.drawing) setDrawing(false);
+});
+
+function closeAreaPopover() {
+  document.querySelector('.area-popover')?.remove();
+}
+
+/** The element just above an area on its page: the new one goes after it in the reading order. */
+function elementAbove(s: State, page: number, rect: Box): string | undefined {
+  let best: StructNode | undefined;
+  s.items.forEach((item) => {
+    // Top-level elements only: a link or list item above would put the new element inside its parent.
+    if (!item.node || !item.mcs.length || item.depth > 0) return;
+    const box = boxesOf(s, item.mcs).get(page);
+    if (box && box.y1 >= rect.y1 - 1) best = item.node;
+  });
+  return best ? nodeKey(s.current.model, best) : undefined;
+}
+
+view.onDraw = (rect, at) => {
+  const s = state;
+  if (!s) return;
+  closeAreaPopover();
+  const select = el('select');
+  select.setAttribute('aria-label', 'Tag this area as');
+  for (const [v, label] of AREA_ROLES) select.append(el('option', { value: v }, label));
+  const add = el('button', { type: 'button', class: 'primary small' }, 'Add');
+  const cancel = el('button', { type: 'button', class: 'ghost small' }, 'Cancel');
+  const pop = el(
+    'div',
+    { class: 'area-popover' },
+    el('p', {}, 'What is in this area? Untagged text and images inside it are tagged when you apply.'),
+    select,
+    add,
+    cancel,
+  );
+  pop.setAttribute('role', 'dialog');
+  pop.setAttribute('aria-label', 'Tag an area');
+  pop.style.left = `${Math.min(at.x, window.innerWidth - 360)}px`;
+  pop.style.top = `${Math.min(at.y + 8, window.innerHeight - 140)}px`;
+  add.addEventListener('click', () => {
+    const role = select.value;
+    const label = AREA_ROLES.find(([v]) => v === role)?.[1].split(' (')[0] ?? role;
+    s.areas.push({ page: s.page, rect, role, label, after: role === 'Artifact' ? undefined : elementAbove(s, s.page, rect) });
+    closeAreaPopover();
+    s.overlays = buildOverlays(s);
+    renderPage();
+    renderEditBar();
+    toast(`${label} area added. Draw more, or apply in the Screen reader tab.`);
+  });
+  cancel.addEventListener('click', closeAreaPopover);
+  document.body.append(pop);
+  select.focus();
+};
 let resizeTimer = 0;
 window.addEventListener('resize', () => {
   clearTimeout(resizeTimer);
@@ -669,6 +768,7 @@ const FIX_LABELS: Partial<Record<FixId, string>> = {
   'link-contents': 'Describe links',
   'tab-order': 'Set tab order to follow the tags',
   bookmarks: 'Make bookmarks from the headings',
+  decorations: 'Mark untagged lines, fills and shading as decoration',
 };
 
 function renderFix() {
@@ -950,8 +1050,22 @@ async function runFixes(form: HTMLFormElement) {
   show('busy');
   $('busy-msg').textContent = 'Applying fixes…';
   try {
-    // Always start from the untouched file, so applying twice never stacks changes.
-    const doc = await PDFDocument.load(s.original, { updateMetadata: false, throwOnInvalidObject: false });
+    // Always start from the untouched file, so applying twice never stacks changes. Drawn areas
+    // are tagged first; the other edits name elements by object number, which that keeps.
+    let start = s.original;
+    let areaNote: string | undefined;
+    if (s.areas.length) {
+      $('busy-msg').textContent = 'Tagging the areas you drew…';
+      const r = await tagAreas(s.original, s.areas, openPdf);
+      start = r.bytes;
+      const parts = [
+        r.tagged && `${r.tagged} area${r.tagged > 1 ? 's' : ''} tagged by hand`,
+        r.artifacts && `${r.artifacts} piece${r.artifacts > 1 ? 's' : ''} marked as decoration`,
+      ].filter(Boolean);
+      areaNote = parts.join('; ') || undefined;
+      $('busy-msg').textContent = 'Applying fixes…';
+    }
+    const doc = await PDFDocument.load(start, { updateMetadata: false, throwOnInvalidObject: false });
     const model = buildModel(doc);
     const byKey = new Map(model.all.map((n) => [nodeKey(model, n), n]));
     const alts = new Map<StructNode, string>();
@@ -974,7 +1088,14 @@ async function runFixes(form: HTMLFormElement) {
     // Fixes never change how pages look, so the contrast measurement still holds.
     const contrast = before.extras.contrast ?? s.current.extras.contrast;
     const after = await analyze(result.bytes, openPdf, (m) => ($('busy-msg').textContent = m), contrast ? { contrast } : {});
-    state = { ...s, current: after, before, applied: [...(s.autoTagged ?? []), ...result.applied], overlays: new Map(), items: [] };
+    state = {
+      ...s,
+      current: after,
+      before,
+      applied: [...(s.autoTagged ?? []), ...(areaNote ? [areaNote] : []), ...result.applied],
+      overlays: new Map(),
+      items: [],
+    };
     present();
     selectTab('export');
     startContrast();

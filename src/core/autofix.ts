@@ -25,6 +25,7 @@ export const SAFE_FIXES: FixId[] = [
   'tab-order',
   'bookmarks',
   'field-names',
+  'decorations',
 ];
 
 export interface FixAllResult {
