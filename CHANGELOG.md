@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.7.0] - 2026-12-19
+
+### Added
+- **Group items by hand**: in the screen-reader view, Shift-click several items at the same level (or use "Pick for a group" in the editor) and make them a list, one item each, or a table filled row by row with the number of columns you choose and its first row as column headers. Each item keeps its content; the group takes the first item's place in the reading order.
+
 ## [0.6.0] - 2026-12-18
 
 ### Added
@@ -75,6 +80,7 @@ All notable changes to this project are documented here. The format follows
 - Exports: the fixed PDF, an accessible HTML version (from the tags, or rebuilt from the layout), and an HTML report.
 - Browser extension (Chrome, Edge, Firefox) with only `activeTab` and `storage`, and the same app as a website.
 
+[0.7.0]: https://github.com/Keerthivasan-Venkitajalam/cleartag/releases/tag/v0.7.0
 [0.6.0]: https://github.com/Keerthivasan-Venkitajalam/cleartag/releases/tag/v0.6.0
 [0.5.0]: https://github.com/Keerthivasan-Venkitajalam/cleartag/releases/tag/v0.5.0
 [0.4.0]: https://github.com/Keerthivasan-Venkitajalam/cleartag/releases/tag/v0.4.0

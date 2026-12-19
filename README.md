@@ -42,7 +42,7 @@ The tools that check them are Windows-only desktop programs, expensive plug-ins,
 - **Shows the reading order** a screen reader will follow, as numbered boxes on the page (text and images), and outlines text and images that are not tagged at all.
 - **Measures text contrast** from the rendered page, not from the PDF's color operators, so transparency, images behind text and blend modes count. Each text run gets its ratio against WCAG 1.4.3 (4.5:1, or 3:1 for large text). Faint text is outlined on the page with its colors, and text that passes only if it is bold is marked separately.
 - **Screen-reader view.** Lists what a screen reader announces, element by element ("Heading level 2", "Table, 4 rows, 2 columns", "Graphic" with no description), and can read it aloud.
-- **Tag editor.** Select any paragraph, heading or figure in the screen-reader view to retag it (P → H2, a caption, a quote), move it earlier or later in the reading order, or mark it as decoration (an artifact screen readers skip).
+- **Tag editor.** Select any paragraph, heading or figure in the screen-reader view to retag it (P → H2, a caption, a quote), move it earlier or later in the reading order, or mark it as decoration (an artifact screen readers skip). Shift-click several items (or use "Pick for a group") to make them a list, or a table with as many columns as you say, its first row read as headers.
 - **Tag an area.** In a tagged PDF, drag a box on the page around text or images that were left untagged and say what it is: a paragraph, a heading, a figure, a caption, a note, or decoration. It goes into the reading order after the element above it. Leftover untagged lines, fills and shading can be marked as decoration in one fix.
 - **Fixes in place** what can be fixed without touching the drawn page:
   - title and language (the language is detected from the text when the document does not say);
@@ -143,18 +143,18 @@ npm run fixtures       # rebuild test PDFs (LibreOffice for the tagged one)
 
 ## Roadmap
 
+Done in 0.7.0: grouping items into lists and tables by hand.
 Done in 0.6.0: tagging an area by hand, marking elements and leftover lines as decoration.
 Done in 0.5.0: reading order from the layout; table cells that span columns and header columns; old tags inside reused drawings cleared.
 Done in 0.4.0: tables, contents pages and column lists in automatic tagging; WCAG 2.2 conformance reports.
 Done in 0.3.0: automatic tagging of untagged PDFs, Fix all for a folder with a ZIP download, form field names, language detection.
 Done in 0.2.0: contrast from the rendered page, a tag editor (retag and reorder), batch triage, the conformance report, and on-device alt-text drafts.
 
-1. Tag editor, part three: group items into lists and tables by hand.
-2. OCR for scanned pages, on the device.
-3. Contrast of non-text graphics (WCAG 1.4.11): chart lines, icons, form borders.
-4. Batch from a Canvas or Moodle course export.
-5. Tables, part three: cells merged down rows, several header rows.
-6. Agreement with veraPDF measured on public PDF/UA test corpora, published per release.
+1. OCR for scanned pages, on the device.
+2. Contrast of non-text graphics (WCAG 1.4.11): chart lines, icons, form borders.
+3. Batch from a Canvas or Moodle course export.
+4. Tables, part three: cells merged down rows, several header rows.
+5. Agreement with veraPDF measured on public PDF/UA test corpora, published per release.
 
 ## License
 

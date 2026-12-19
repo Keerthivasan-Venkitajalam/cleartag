@@ -69,4 +69,25 @@ describe('tagging by hand', () => {
     for (const id of ['untagged-content', 'orphan-content']) expect(status(a, id)?.status, id).toBe('pass');
     expect(a.model.all.filter((n) => n.role === 'H2').length).toBe(before.model.all.filter((n) => n.role === 'H2').length - 1);
   });
+
+  it('groups sibling elements into a list or a table', async () => {
+    const bytes = (await autoTag(fixture('untagged-rich.pdf'), openPdf)).bytes;
+    const before = await check(bytes);
+    const top = before.model.all.filter((n) => n.role === 'P' && n.parent === before.model.all[0]).slice(0, 4);
+    expect(top).toHaveLength(4);
+    const keys = top.map((n) => nodeKey(before.model, n));
+    const asList = await applyFixes(buildModel(await PDFDocument.load(bytes)), { fixes: new Set(), groups: [{ kind: 'list', keys: keys.slice(0, 3) }] });
+    expect(asList.applied).toContain('1 list made by hand');
+    const a = await check(asList.bytes);
+    for (const id of ['orphan-content', 'structure-nesting']) expect(status(a, id)?.status, id).toBe('pass');
+    const said = announcements(a.model, a.text).map((i) => i.label);
+    const lists = (labels: string[]) => labels.filter((l) => l === 'List, 3 items').length;
+    expect(lists(said)).toBe(lists(announcements(before.model, before.text).map((i) => i.label)) + 1);
+    const asTable = await applyFixes(buildModel(await PDFDocument.load(bytes)), { fixes: new Set(), groups: [{ kind: 'table', keys, columns: 2 }] });
+    expect(asTable.applied).toContain('1 table made by hand');
+    const t = await check(asTable.bytes);
+    for (const id of ['orphan-content', 'structure-nesting', 'table-headers']) expect(status(t, id)?.status ?? 'pass', id).toBe('pass');
+    expect(announcements(t.model, t.text).some((i) => i.label === 'Table, 2 rows, 2 columns')).toBe(true);
+    expect(await sameDrawing(bytes, asTable.bytes)).toBe(true);
+  });
 });

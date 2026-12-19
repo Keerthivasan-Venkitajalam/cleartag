@@ -20,6 +20,16 @@ export interface FixInput {
   edits?: Map<string, TagEdit>;
   /** Names (tooltips) for form fields, by fully qualified field name. */
   fieldNames?: Map<string, string>;
+  /** Elements grouped by hand into a list or a table (by element key, in reading order). */
+  groups?: TagGroup[];
+}
+
+/** Sibling elements made into a list (one item each) or a table (filled row by row). */
+export interface TagGroup {
+  keys: string[];
+  kind: 'list' | 'table';
+  /** For a table: cells per row. The first row becomes column headers. */
+  columns?: number;
 }
 
 export interface TagEdit {
@@ -77,6 +87,11 @@ export async function applyFixes(model: Model, input: FixInput): Promise<FixResu
     const decor = [...input.edits].filter(([, e]) => e.artifact).flatMap(([k]) => byKey.get(k) ?? []);
     const n = decor.length ? elementsToArtifacts(model, decor) : 0;
     if (n) applied.push(`${n} element${n > 1 ? 's' : ''} marked as decoration`);
+  }
+  if (input.groups?.length) {
+    const { lists, tables } = applyGroups(model, input.groups);
+    if (lists) applied.push(`${lists} list${lists > 1 ? 's' : ''} made by hand`);
+    if (tables) applied.push(`${tables} table${tables > 1 ? 's' : ''} made by hand`);
   }
   if (f.has('decorations')) {
     const n = artifactDecorations(doc);
@@ -153,6 +168,78 @@ export function applyEdits(model: Model, edits: Map<string, TagEdit>): { retagge
     if (steps && moveNode(model, node, steps)) moved++;
   }
   return { retagged, moved };
+}
+
+/**
+ * Groups sibling elements into a list or a table. Each element keeps its content (and its place
+ * in the parent tree) and becomes the list item's body or a cell; the group takes the place of the
+ * first one in the reading order. Elements that are not siblings, or have no object of their own,
+ * are left as they are.
+ */
+export function applyGroups(model: Model, groups: TagGroup[]): { lists: number; tables: number } {
+  const ctx = model.doc.context;
+  const byKey = new Map(model.all.map((n) => [nodeKey(model, n), n]));
+  let lists = 0;
+  let tables = 0;
+  for (const g of groups) {
+    const nodes = g.keys.map((k) => byKey.get(k)).filter((n): n is StructNode => !!n?.ref);
+    if (nodes.length < 2 || nodes.some((n) => n.parent !== nodes[0].parent)) continue;
+    const owner = nodes[0].parent?.dict ?? model.structRoot;
+    const ownerRef = nodes[0].parent?.ref ?? (model.catalog.get(PDFName.of('StructTreeRoot')) as PDFRef | undefined);
+    if (!owner) continue;
+    const k = owner.get(PDFName.of('K'));
+    const arr = k instanceof PDFRef ? ctx.lookup(k) : k;
+    if (!(arr instanceof PDFArray)) continue;
+    const items = arr.asArray();
+    const index = (n: StructNode) => items.findIndex((o) => o instanceof PDFRef && o.toString() === n.ref!.toString());
+    const ordered = nodes.filter((n) => index(n) >= 0).sort((a, b) => index(a) - index(b));
+    if (ordered.length < 2) continue;
+    const first = index(ordered[0]);
+    const groupRef = ctx.nextRef();
+    const groupKids = ctx.obj([]) as PDFArray;
+    const group = ctx.obj({ Type: 'StructElem', S: g.kind === 'list' ? 'L' : 'Table', K: groupKids }) as PDFDict;
+    if (ownerRef) group.set(PDFName.of('P'), ownerRef);
+    const page = ordered[0].dict.get(PDFName.of('Pg'));
+    if (page) group.set(PDFName.of('Pg'), page);
+    ctx.assign(groupRef, group);
+    const adopt = (n: StructNode, type: string, parent: PDFRef, attrs?: Record<string, PDFObject>) => {
+      n.dict.set(PDFName.of('S'), PDFName.of(type));
+      n.dict.set(PDFName.of('P'), parent);
+      if (attrs) n.dict.set(PDFName.of('A'), ctx.obj(attrs));
+      n.type = type;
+      n.role = type;
+    };
+    if (g.kind === 'list') {
+      for (const n of ordered) {
+        const liRef = ctx.nextRef();
+        ctx.assign(liRef, ctx.obj({ Type: 'StructElem', S: 'LI', P: groupRef, K: [n.ref!] }));
+        groupKids.push(liRef);
+        adopt(n, 'LBody', liRef);
+      }
+      lists++;
+    } else {
+      const cols = Math.max(1, Math.min(ordered.length, Math.trunc(g.columns ?? 2)));
+      for (let r = 0; r * cols < ordered.length; r++) {
+        const trRef = ctx.nextRef();
+        const trKids = ctx.obj([]) as PDFArray;
+        ctx.assign(trRef, ctx.obj({ Type: 'StructElem', S: 'TR', P: groupRef, K: trKids }));
+        groupKids.push(trRef);
+        for (const n of ordered.slice(r * cols, r * cols + cols)) {
+          trKids.push(n.ref!);
+          if (r === 0) adopt(n, 'TH', trRef, { O: PDFName.of('Table'), Scope: PDFName.of('Column') });
+          else adopt(n, 'TD', trRef);
+        }
+      }
+      tables++;
+    }
+    // The group takes the first element's place; the others leave the parent.
+    const keep = items.filter((o) => !ordered.some((n) => o instanceof PDFRef && o.toString() === n.ref!.toString()));
+    keep.splice(Math.min(first, keep.length), 0, groupRef);
+    const next = ctx.obj(keep);
+    if (k instanceof PDFRef) ctx.assign(k, next);
+    else owner.set(PDFName.of('K'), next);
+  }
+  return { lists, tables };
 }
 
 /** Moves an element `steps` places among its parent's kids (/K), which is its reading order. */

@@ -6,7 +6,7 @@ import { autoTag } from '../../core/autotag';
 import { type BatchRow, batchHtml, batchRow, errorRow, sortRows, toCsv } from '../../core/batch';
 import { audit, type CheckResult, type FixId, headingTexts } from '../../core/checks';
 import { hex } from '../../core/contrast';
-import { applyFixes, EDITABLE_ROLES, type TagEdit } from '../../core/fixes';
+import { applyFixes, EDITABLE_ROLES, type TagEdit, type TagGroup } from '../../core/fixes';
 import { fieldsOf, KIND_LABEL, suggestFieldNames } from '../../core/forms';
 import { type Announcement, announcements, toHtml } from '../../core/html';
 import { buildModel, type McRef, nodeKey, type StructNode } from '../../core/model';
@@ -24,7 +24,7 @@ import { zip } from '../../core/zip';
 
 installSpringEasings();
 
-const VERSION = '0.6.0';
+const VERSION = '0.7.0';
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const el = <K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -61,6 +61,10 @@ interface State {
   edits: Map<string, TagEdit>;
   /** Areas drawn on the page to tag what they take in, applied with the fixes. */
   areas: Array<Area & { label: string }>;
+  /** Elements grouped by hand into lists and tables, applied with the fixes. */
+  groups: TagGroup[];
+  /** Elements picked to group (element keys, in reading order). */
+  picked: string[];
 }
 
 let state: State | undefined;
@@ -115,7 +119,20 @@ async function load(bytes: Uint8Array, name: string) {
   try {
     if (!isPdf(bytes)) throw new Error('This file does not start like a PDF.');
     const analysis = await analyze(bytes, openPdf, (m) => ($('busy-msg').textContent = m));
-    state = { name, source: bytes, original: bytes, current: analysis, applied: [], page: 0, items: [], overlays: new Map(), edits: new Map(), areas: [] };
+    state = {
+      name,
+      source: bytes,
+      original: bytes,
+      current: analysis,
+      applied: [],
+      page: 0,
+      items: [],
+      overlays: new Map(),
+      edits: new Map(),
+      areas: [],
+      groups: [],
+      picked: [],
+    };
     backToBatch = from === 'batch';
     document.title = `${name} – ClearTag`;
     present();
@@ -304,6 +321,8 @@ async function runAutoTag() {
       applied: result.applied,
       edits: new Map(),
       areas: [],
+      groups: [],
+      picked: [],
       items: [],
       overlays: new Map(),
     };
@@ -471,7 +490,11 @@ function renderReader() {
   play.disabled = !canSpeak;
   play.addEventListener('click', () => speakFrom(s.selected ?? 0));
   stop.addEventListener('click', stopSpeaking);
-  controls.append(play, stop, el('span', { class: 'hint' }, `${s.items.length} items in reading order. Select one to see it on the page.`));
+  controls.append(
+    play,
+    stop,
+    el('span', { class: 'hint' }, `${s.items.length} items in reading order. Select one to see it on the page; Shift-click several to group them.`),
+  );
   const list = el('ol', { class: 'reader', id: 'reader-list' });
   s.items.forEach((item, i) => {
     const li = el('li', { class: `ann${item.problem ? ' problem' : ''}`, tabIndex: -1 });
@@ -482,14 +505,21 @@ function renderReader() {
       el('span', { class: 'ann-text' }, item.text || (item.problem ? '' : '')),
       ...(item.problem ? [el('span', { class: 'ann-problem' }, item.problem)] : []),
     );
-    li.addEventListener('click', () => selectAnnouncement(i, false));
+    li.addEventListener('click', (e) => {
+      // Shift-click (or Ctrl-click) picks elements to group into a list or a table.
+      if ((e.shiftKey || e.ctrlKey || e.metaKey) && item.node && editable(item.node)) togglePick(i);
+      else selectAnnouncement(i, false);
+    });
+    if (item.node && s.picked.includes(nodeKey(s.current.model, item.node))) li.classList.add('picked');
     if (item.node && s.edits.has(nodeKey(s.current.model, item.node))) li.classList.add('edited');
     list.append(li);
   });
   list.setAttribute('aria-label', 'Reading order');
   const edits = el('div', { class: 'edit-bar', id: 'edit-bar' });
-  pane.replaceChildren(controls, edits, list);
+  const grouping = el('div', { class: 'edit-bar group-bar', id: 'group-bar' });
+  pane.replaceChildren(controls, edits, grouping, list);
   renderEditBar();
+  renderGroupBar();
   if (s.selected !== undefined) showEditor(s.selected);
 }
 
@@ -558,17 +588,87 @@ function showEditor(i: number) {
     update({ artifact: !s.edits.get(key)?.artifact });
     decor.textContent = s.edits.get(key)?.artifact ? 'Keep as content' : 'Mark as decoration';
   });
-  const box = el('div', { class: 'editor' }, el('label', { class: 'editor-tag' }, el('span', {}, 'Tag'), select), up, down, decor, note);
+  const pick = el('button', { type: 'button', class: 'ghost small' }, s.picked.includes(key) ? 'Unpick' : 'Pick for a group');
+  pick.title = 'Pick several items to make them a list or a table (Shift-click does the same)';
+  pick.addEventListener('click', () => {
+    togglePick(i);
+    pick.textContent = s.picked.includes(key) ? 'Unpick' : 'Pick for a group';
+  });
+  const box = el('div', { class: 'editor' }, el('label', { class: 'editor-tag' }, el('span', {}, 'Tag'), select), up, down, decor, pick, note);
   box.addEventListener('click', (e) => e.stopPropagation());
   describe();
   li.append(box);
+}
+
+/** Picks or unpicks an element for grouping. */
+function togglePick(i: number) {
+  const s = state!;
+  const node = s.items[i]?.node;
+  if (!node) return;
+  const key = nodeKey(s.current.model, node);
+  s.picked = s.picked.includes(key) ? s.picked.filter((k) => k !== key) : [...s.picked, key];
+  document.querySelector(`#reader-list [data-i="${i}"]`)?.classList.toggle('picked', s.picked.includes(key));
+  renderGroupBar();
+}
+
+function renderGroupBar() {
+  const s = state!;
+  const bar = document.getElementById('group-bar');
+  if (!bar) return;
+  if (!s.picked.length) {
+    bar.hidden = true;
+    bar.replaceChildren();
+    return;
+  }
+  bar.hidden = false;
+  const byKey = new Map(s.current.model.all.map((n) => [nodeKey(s.current.model, n), n]));
+  const nodes = s.picked.map((k) => byKey.get(k)).filter((n): n is StructNode => !!n);
+  const siblings = nodes.length > 1 && nodes.every((n) => n.parent === nodes[0].parent);
+  const list = el('button', { type: 'button', class: 'primary small' }, 'Make a list');
+  const columns = el('input', { type: 'number', min: '1', max: '12', value: String(Math.min(3, Math.max(2, nodes.length))), className: 'columns' });
+  columns.setAttribute('aria-label', 'Columns');
+  const table = el('button', { type: 'button', class: 'ghost small' }, 'Make a table');
+  const clear = el('button', { type: 'button', class: 'ghost small' }, 'Clear');
+  list.disabled = table.disabled = !siblings;
+  const add = (g: TagGroup) => {
+    s.groups.push(g);
+    s.picked = [];
+    for (const li of document.querySelectorAll('#reader-list .picked')) li.classList.remove('picked');
+    renderGroupBar();
+    renderEditBar();
+    toast(`${g.kind === 'list' ? 'List' : 'Table'} of ${g.keys.length} items waiting. Apply it with the other edits.`);
+  };
+  // Keys in reading order, whatever order they were picked in.
+  const ordered = () => [...s.picked].sort((a, b) => s.items.findIndex((it) => it.node === byKey.get(a)) - s.items.findIndex((it) => it.node === byKey.get(b)));
+  list.addEventListener('click', () => add({ kind: 'list', keys: ordered() }));
+  table.addEventListener('click', () => add({ kind: 'table', keys: ordered(), columns: Number(columns.value) || 2 }));
+  clear.addEventListener('click', () => {
+    s.picked = [];
+    for (const li of document.querySelectorAll('#reader-list .picked')) li.classList.remove('picked');
+    renderGroupBar();
+  });
+  bar.replaceChildren(
+    el(
+      'span',
+      {},
+      siblings
+        ? `${plural(nodes.length, 'item')} picked.`
+        : nodes.length < 2
+          ? 'Pick one more item to group.'
+          : 'Pick items from the same level to group them.',
+    ),
+    list,
+    table,
+    el('label', { class: 'columns-label' }, el('span', {}, 'columns'), columns),
+    clear,
+  );
 }
 
 function renderEditBar() {
   const s = state!;
   const bar = document.getElementById('edit-bar');
   if (!bar) return;
-  const n = s.edits.size + s.areas.length;
+  const n = s.edits.size + s.areas.length + s.groups.length;
   if (!n) {
     bar.replaceChildren();
     bar.hidden = true;
@@ -584,6 +684,7 @@ function renderEditBar() {
   discard.addEventListener('click', () => {
     s.edits.clear();
     s.areas = [];
+    s.groups = [];
     state!.overlays = buildOverlays(state!);
     renderPage();
     for (const li of document.querySelectorAll('#reader-list .edited')) li.classList.remove('edited');
@@ -1083,6 +1184,7 @@ async function runFixes(form: HTMLFormElement) {
       mcText: (s.autoTagged ? s.current : before).text?.get,
       edits: s.edits,
       fieldNames,
+      groups: s.groups,
     });
     contrastRun++;
     // Fixes never change how pages look, so the contrast measurement still holds.

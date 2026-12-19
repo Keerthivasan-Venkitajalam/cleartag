@@ -1,6 +1,6 @@
 {
   "name": "cleartag",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Check and fix PDF accessibility (PDF/UA, WCAG) on your own computer. Nothing is uploaded.",
   "private": true,
   "type": "module",
