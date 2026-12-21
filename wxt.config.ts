@@ -18,7 +18,7 @@ export default defineConfig({
       short_name: 'ClearTag',
       description: DESCRIPTION,
       // activeTab: read the PDF open in the current tab, only when the user clicks the button.
-      permissions: ['activeTab', 'storage'],
+      permissions: ['activeTab'],
       content_security_policy: manifestVersion === 3 ? { extension_pages: csp } : (csp as never),
       action: { default_title: 'Check this PDF' },
       // Opening ClearTag from the keyboard, for people who do not use a mouse.

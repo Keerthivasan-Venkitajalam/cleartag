@@ -24,7 +24,7 @@ import { zip } from '../../core/zip';
 
 installSpringEasings();
 
-const VERSION = '0.7.0';
+const VERSION = '0.7.1';
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const el = <K extends keyof HTMLElementTagNameMap>(
   tag: K,

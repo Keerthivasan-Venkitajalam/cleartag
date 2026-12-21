@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.7.1] - 2026-12-21
+
+### Changed
+- The extension no longer asks for the `storage` permission, which it did not need: the PDF is passed to ClearTag's page through IndexedDB.
+
 ## [0.7.0] - 2026-12-19
 
 ### Added
@@ -80,6 +85,7 @@ All notable changes to this project are documented here. The format follows
 - Exports: the fixed PDF, an accessible HTML version (from the tags, or rebuilt from the layout), and an HTML report.
 - Browser extension (Chrome, Edge, Firefox) with only `activeTab` and `storage`, and the same app as a website.
 
+[0.7.1]: ../../compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/Keerthivasan-Venkitajalam/cleartag/releases/tag/v0.7.0
 [0.6.0]: https://github.com/Keerthivasan-Venkitajalam/cleartag/releases/tag/v0.6.0
 [0.5.0]: https://github.com/Keerthivasan-Venkitajalam/cleartag/releases/tag/v0.5.0

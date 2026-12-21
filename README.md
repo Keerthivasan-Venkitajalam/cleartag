@@ -106,7 +106,7 @@ Passing every automated check does not make a document accessible or legally com
 - **Extension (Chrome, Edge, Brave, Opera):** download `cleartag-…-chrome.zip` from the [latest release](https://github.com/Keerthivasan-Venkitajalam/cleartag/releases/latest), unpack it, open `chrome://extensions`, turn on Developer mode and choose *Load unpacked*. Then click ClearTag's toolbar button on any open PDF.
 - **Firefox (140+):** `cleartag-…-firefox.zip` from the same release, loaded in `about:debugging`.
 
-The extension asks for `activeTab` (to read the PDF in the current tab when you click the button, and only then) and `storage`. It has no host permissions and makes no network requests.
+The extension asks for `activeTab` (to read the PDF in the current tab when you click the button, and only then). It has no host permissions and makes no network requests.
 
 ## How it works
 

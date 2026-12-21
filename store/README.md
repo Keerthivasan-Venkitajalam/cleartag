@@ -42,7 +42,6 @@ What the Chrome Web Store, Microsoft Edge Add-ons and Firefox Add-ons forms ask 
 | Permission | Justification |
 |---|---|
 | `activeTab` | When the user clicks the toolbar button on a tab showing a PDF, reads that PDF so it can be checked. Only for that tab and that click. |
-| `storage` | Passes the PDF from the toolbar button to ClearTag's own page, through the browser's local database; it is deleted as soon as the page reads it. |
 
 **Remote code:** none. All code, including pdf.js and its data files, ships in the package.
 
