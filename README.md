@@ -7,9 +7,11 @@
 **Check, tag and fix PDF accessibility on your own computer.**
 PDF/UA and WCAG checks, automatic tagging of untagged PDFs, a screen-reader view of the reading order, and safe fixes, for one file or a whole folder, in a browser extension and a website. Nothing is uploaded.
 
-[![CI](https://img.shields.io/github/actions/workflow/status/Keerthivasan-Venkitajalam/cleartag/ci.yml?branch=main&style=for-the-badge&label=CI)](https://github.com/Keerthivasan-Venkitajalam/cleartag/actions/workflows/ci.yml)
+[![version](https://img.shields.io/badge/version-0.7.1-blue?style=for-the-badge)](CHANGELOG.md)
 [![license](https://img.shields.io/badge/license-MIT-green?style=for-the-badge)](LICENSE)
 [![PDF/UA](https://img.shields.io/badge/PDF%2FUA--1-ISO%2014289--1-3d4ff0?style=for-the-badge)](https://pdfa.org/resource/the-matterhorn-protocol/)
+[![CI](https://img.shields.io/github/actions/workflow/status/Keerthivasan-Venkitajalam/cleartag/ci.yml?branch=main&style=for-the-badge&label=CI)](https://github.com/Keerthivasan-Venkitajalam/cleartag/actions/workflows/ci.yml)
+[![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-1F6FEB?style=for-the-badge&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik00IDRoMTF2MmgtMTF6TTQgOWgxNnYyaC0xNnpNNCAxNGgxNnYyaC0xNnpNNCAxOWgxMXYyaC0xMXoiLz48L3N2Zz4=&logoColor=white)](https://deepwiki.com/Keerthivasan-Venkitajalam/cleartag)
 
 **[Open ClearTag in your browser](https://keerthivasan-venkitajalam.github.io/cleartag/)** · [Install](#install) · [What it checks](#what-it-checks) · [Privacy](PRIVACY.md)
 
