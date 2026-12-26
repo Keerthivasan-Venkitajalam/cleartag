@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="public/icon/128.png" alt="" width="88" height="88">
+<img src="docs/cover.jpg" alt="ClearTag — check, tag and fix PDF accessibility in your browser" width="720">
 
 # ClearTag
 

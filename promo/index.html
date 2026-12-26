@@ -1,0 +1,68 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root{ --accent:#6d7bff; --accent2:#49d2ff; --ink:#eef1ff; --muted:#9aa3c7; }
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{width:1200px;height:1200px;overflow:hidden}
+  body{font-family:Inter,sans-serif;color:var(--ink);
+    background:radial-gradient(1100px 700px at 82% -8%, rgba(73,210,255,.16), transparent 55%),
+               radial-gradient(1000px 800px at 6% 108%, rgba(109,123,255,.2), transparent 55%),
+               linear-gradient(160deg,#0a0c1a 0%, #0c1030 60%, #0a0b1e 100%);
+    padding:96px 96px; display:flex; flex-direction:column}
+  .kick{display:flex;align-items:center;gap:14px;color:var(--accent2);
+    font-family:'Space Grotesk';font-weight:600;font-size:25px;letter-spacing:.01em}
+  .kick svg{width:34px;height:34px}
+  .top{display:flex;justify-content:space-between;align-items:center}
+  .applogo{width:98px;height:98px;border-radius:23px;display:block;box-shadow:0 14px 34px rgba(0,0,0,.42)}
+  h1{font-family:'Space Grotesk';font-weight:700;font-size:138px;line-height:.98;letter-spacing:-.03em;margin-top:20px;
+    background:linear-gradient(92deg,#ffffff,#c7cdff 60%,#8ea0ff);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .sub{font-size:38px;font-weight:450;color:#d4d9f6;margin-top:24px;max-width:960px;line-height:1.34}
+  .sub b{color:#fff;font-weight:600}
+  .feat{margin-top:56px;display:grid;grid-template-columns:1fr 1fr;gap:34px 54px;max-width:1010px}
+  .f{display:flex;gap:17px;align-items:flex-start}
+  .f .b{flex:0 0 auto;width:12px;height:12px;border-radius:50%;margin-top:13px;
+    background:linear-gradient(140deg,var(--accent),var(--accent2));box-shadow:0 0 16px rgba(73,210,255,.5)}
+  .f p{font-size:28px;line-height:1.32;color:#e4e8ff}
+  .spacer{flex:1}
+  .foot{display:flex;justify-content:space-between;align-items:center;margin-top:30px;
+    border-top:1px solid rgba(141,160,255,.16);padding-top:30px}
+  .foot .url{font-family:'Space Grotesk';font-weight:600;font-size:27px;color:#eef1ff}
+  .stores{display:flex;align-items:center;gap:22px}
+  .stores img{height:34px;width:auto;display:block}
+</style></head>
+<body>
+  <div class="top">
+    <div class="kick">
+      <svg viewBox="0 0 48 48" fill="none" aria-hidden="true">
+        <circle cx="24" cy="24" r="21.5" stroke="currentColor" stroke-width="3"/>
+        <circle cx="24" cy="12.6" r="3.5" fill="currentColor"/>
+        <path d="M24 16.6V27M24 19.4 13.8 21.4M24 19.4 34.2 21.4M24 27 18.8 38M24 27 29.2 38"
+              stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+      </svg>
+      pdf accessibility
+    </div>
+    <img class="applogo" src="logos/cleartag-app.svg" alt="ClearTag icon">
+  </div>
+  <h1>ClearTag</h1>
+  <div class="sub">it checks a pdf for the things screen readers choke on, then actually <b>fixes them</b>. all in your browser, nothing ever gets uploaded.</div>
+
+  <div class="feat">
+    <div class="f"><div class="b"></div><p>tags untagged pdfs for you, and the page still looks byte-for-byte identical</p></div>
+    <div class="f"><div class="b"></div><p>draws the reading order a screen reader follows, right on the page</p></div>
+    <div class="f"><div class="b"></div><p>reads contrast from the rendered pixels, so text over an image counts</p></div>
+    <div class="f"><div class="b"></div><p>fixes a whole folder in one go and hands you back a zip</p></div>
+    <div class="f"><div class="b"></div><p>writes the conformance report (the vpat / acr table) for you</p></div>
+    <div class="f"><div class="b"></div><p>checks against pdf/ua and wcag the whole way through</p></div>
+  </div>
+
+  <div class="spacer"></div>
+  <div class="foot">
+    <div class="url">github.com/Keerthivasan-Venkitajalam/cleartag</div>
+    <div class="stores">
+      <img src="logos/chrome.svg" alt="Chrome">
+      <img src="logos/edge.svg" alt="Edge">
+      <img src="logos/firefox.svg" alt="Firefox">
+    </div>
+  </div>
+</body></html>
