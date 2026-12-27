@@ -1,6 +1,7 @@
-import { PDFDocument } from 'pdf-lib';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { fixAll, titleFromName } from '../src/core/autofix';
+import { analyze } from '../src/core/analyze';
 import { autoTag, describeDest, findTables, insertAt } from '../src/core/autotag';
 import { fieldsOf, prettyName, suggestFieldNames } from '../src/core/forms';
 import { announcements } from '../src/core/html';
@@ -82,6 +83,78 @@ describe('automatic tagging', () => {
     expect(describeDest(doc, PDFString.of('section.3'))).toBe('Section 3');
     expect(describeDest(doc, PDFName.of('cite.vaswani2017'))).toBe('Reference vaswani2017');
     expect(describeDest(doc, PDFString.of('Hfootnote.2'))).toBe('Footnote 2');
+  });
+});
+
+describe('titles in bold', () => {
+  /** A page of text at given places; `b` lines are bold. */
+  const page = async (lines: Array<[x: number, y: number, size: number, text: string, b?: 'b']>) => {
+    const doc = await PDFDocument.create();
+    const [plain, bold] = [await doc.embedFont(StandardFonts.Helvetica), await doc.embedFont(StandardFonts.HelveticaBold)];
+    const p = doc.addPage([612, 792]);
+    for (const [x, y, size, text, b] of lines) p.drawText(text, { x, y, size, font: b ? bold : plain });
+    const { bytes, summary } = await autoTag(await doc.save(), openPdf);
+    const a = await analyze(bytes, openPdf);
+    return { a, summary, said: announcements(a.model, a.text).map((i) => `${i.label}: ${i.text}`) };
+  };
+  const text = 'Plain text that runs on for a while and fills the line it is set in, as text does.';
+
+  it('are headings when set a little larger than the text, close above it', async () => {
+    const { said } = await page([
+      [60, 700, 20, 'A Guide to Visits'],
+      [60, 660, 10, text],
+      [60, 647, 10, text],
+      [60, 620, 11.3, 'After the visit', 'b'],
+      [60, 607, 10, text],
+      [60, 594, 10, text],
+      [60, 560, 10, '1. Introduction', 'b'],
+      [60, 547, 10, text],
+      [60, 534, 10, text],
+      // Paragraphs enough for bold to stand out on the page.
+      ...[500, 460, 420, 380].flatMap(
+        (y): Array<[number, number, number, string]> => [
+          [60, y, 10, text],
+          [60, y - 13, 10, text],
+        ],
+      ),
+    ]);
+    expect(said).toContain('Heading level 2: After the visit');
+    expect(said).toContain('Heading level 2: 1. Introduction');
+  });
+
+  it('are not the header row of a table', async () => {
+    const { said } = await page([
+      [60, 700, 20, 'A Guide to Visits'],
+      [60, 660, 10, text],
+      [60, 647, 10, text],
+      [60, 610, 10, 'Owner', 'b'],
+      [140, 610, 10, 'Task', 'b'],
+      [220, 610, 10, 'Status', 'b'],
+      [60, 597, 10, text],
+      [60, 584, 10, text],
+      [60, 540, 10, text],
+      [60, 500, 10, text],
+      [60, 460, 10, text],
+    ]);
+    expect(said.filter((t) => t.startsWith('Heading'))).toEqual(['Heading level 1: A Guide to Visits']);
+  });
+
+  it('skip no level in the order the page is read in, whatever order it was drawn in', async () => {
+    const half = 'Text in a column of its own, about this wide.';
+    const column = (x: number, y: number): Array<[number, number, number, string]> => [0, 13, 26].map((d) => [x, y - d, 10, half]);
+    const { a, summary } = await page([
+      [60, 740, 24, 'A Title over Both Columns of the Page'],
+      // The right column is drawn first, with the larger heading.
+      [330, 690, 17, 'A larger section'],
+      ...column(330, 665),
+      [330, 600, 13, 'A smaller one'],
+      ...column(330, 580),
+      [60, 690, 13, 'A small section'],
+      ...column(60, 665),
+      ...column(60, 600),
+    ]);
+    expect(summary.reordered).toBe(1);
+    expect(status(a, 'headings')).toBe('pass');
   });
 });
 

@@ -490,6 +490,8 @@ const PAGE_NUMBER = /^\s*(?:page|p\.|seite|página|pagina)?\s*[-–]?\s*\d{1,4}\
 const union = (a: Box, b: Box): Box => ({ x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) });
 const height = (b: Box) => b.y1 - b.y0;
 const width = (b: Box) => b.x1 - b.x0;
+/** Words set far apart are the cells of a row, such as a table's header, and not a title. A number may stand off from its title. */
+const inCells = (l: Line) => l.units.some((u, k) => k > 0 && /\p{L}/u.test(l.units[k - 1].text) && u.box.x0 - l.units[k - 1].box.x1 > 1.2 * l.size);
 const boldLine = (l: Line) => {
   const words = l.units.filter((u) => /\p{L}/u.test(u.text));
   return words.length > 0 && words.every((u) => u.bold);
@@ -589,7 +591,7 @@ export function groupBlocks(page: number, units: Unit[]): Block[] {
       const overlapsX = line.box.x0 < b.box.x1 && line.box.x1 > b.box.x0;
       const limit = b.gap !== undefined ? b.gap + 0.25 * b.size : 0.75 * b.size;
       // A short bold line over plain text is its title, however close they are set.
-      const title = b.lines.length === 1 && boldLine(last) && !boldLine(line) && width(last.box) < 0.75 * width(line.box);
+      const title = b.lines.length === 1 && boldLine(last) && !inCells(last) && !boldLine(line) && width(last.box) < 0.75 * width(line.box);
       if (!title && similar && below && overlapsX && gap <= limit && gap > -0.5 * b.size) {
         b.lines.push(line);
         b.units.push(...line.units);
@@ -669,21 +671,25 @@ export function classify(pages: Array<{ blocks: Block[]; view: Box }>): void {
       // "1. Introduction" in bold over a paragraph is a title, not a list of one.
       const numbered = b.role === 'LI' && b.bold && NUMBERED_TITLE.test(b.text) && content[k + 1]?.role === 'P' && content[k - 1]?.role !== 'LI';
       if ((b.role !== 'P' && !numbered) || !emphasis || b.lines.length !== 1 || !headingLike(b)) continue;
-      if (b.size < body * 0.9 || b.text.length > 90 || /[.,;:]$/.test(b.text)) continue;
+      if (b.size < body * 0.9 || b.text.length > 90 || /[.,;:]$/.test(b.text) || inCells(b.lines[0])) continue;
       // A heading introduces something.
       const next = content[k + 1];
       if (!next || next.page !== b.page) continue;
       b.role = `H${level}` as Block['role'];
     }
   }
-  // No skipped levels: a heading is at most one level below the one before it, and the first is H1.
-  let prev = 0;
-  for (const b of content) {
+  closeLevels(content, 0);
+}
+
+/** No skipped levels: a heading is at most one level below the one before it, and the first is H1. Returns the last level. */
+function closeLevels(blocks: Block[], before: number): number {
+  let prev = before;
+  for (const b of blocks) {
     if (!b.role.startsWith('H')) continue;
-    const level = Math.min(Number(b.role.slice(1)), prev + 1);
-    b.role = `H${level}` as Block['role'];
-    prev = level;
+    prev = Math.min(Number(b.role.slice(1)), prev + 1);
+    b.role = `H${prev}` as Block['role'];
   }
+  return prev;
 }
 
 const round = (size: number) => Math.round(size * 2) / 2;
@@ -799,6 +805,7 @@ export async function autoTag(bytes: Uint8Array, open: OpenPdf, onProgress?: (me
   const parentTree: Array<[number, PDFObject]> = [];
   let nextKey = plans.length;
   const oldContents = new Set<string>();
+  let heading = 0;
 
   const elem = (type: string, parent: PDFRef, page: PDFRef | undefined, extra: Record<string, PDFObject> = {}) => {
     const ref = ctx.nextRef();
@@ -942,6 +949,11 @@ export async function autoTag(bytes: Uint8Array, open: OpenPdf, onProgress?: (me
         summary.reordered++;
       }
     }
+    // Once more in the order they are read in, which may not be the order they were drawn in.
+    heading = closeLevels(
+      items.flatMap((it) => it.block ?? []),
+      heading,
+    );
 
     // The list or contents being filled, while consecutive items keep coming.
     let list: { ref: PDFRef; kids: PDFArray; type: 'L' | 'TOC' } | undefined;

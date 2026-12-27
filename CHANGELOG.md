@@ -15,9 +15,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 - Untagged scans count as "Needs work" in the batch view, not "Rebuild".
-- Text levelled on a slightly tilted page stays in its paragraph in automatic tagging, and a numbered bold title right above its paragraph ("1. Introduction") becomes a heading.
+- Automatic tagging finds more titles: numbered bold ones right above their paragraph ("1. Introduction" was often taken for a list item), and bold ones a little larger than the text. The bold header row of a table is no longer taken for one.
+- Text on a slightly tilted page stays in its paragraph.
 - The box of a clipped image is the part that shows.
 - The extension grows from 4 MB to 20 MB (a 16 MB download), most of it language data.
+
+### Fixed
+- Automatic tagging could skip a heading level on pages whose reading order was taken from the layout.
 
 ## [0.7.1] - 2026-12-21
 
