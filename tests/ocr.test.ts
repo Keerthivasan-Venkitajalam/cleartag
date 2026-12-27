@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
-import { createCanvas } from '@napi-rs/canvas';
+import { createCanvas, GlobalFonts } from '@napi-rs/canvas';
 import { degrees, PDFDocument, PDFName } from 'pdf-lib';
 import { beforeAll, describe, expect, it } from 'vitest';
 import TesseractCore from 'tesseract.js-core/tesseract-core-simd-lstm.js';
@@ -155,6 +156,9 @@ describe('reading a scanned file', () => {
   }, 30_000);
 
   it('finds digits that stand alone in a table, which the engine passes over', () => {
+    // A font of the project's own: what a machine calls sans-serif differs, and it may have none at all.
+    const font = fileURLToPath(new URL('../node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf', import.meta.url));
+    expect(GlobalFonts.registerFromPath(font, 'Test Sans')).toBeTruthy();
     const w = 2550;
     const h = 1100;
     const canvas = createCanvas(w, h);
@@ -162,7 +166,7 @@ describe('reading a scanned file', () => {
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, w, h);
     ctx.fillStyle = '#111';
-    ctx.font = '46px sans-serif';
+    ctx.font = '46px "Test Sans"';
     const rows = [
       ['Monday', 'Story hour for children', '4'],
       ['Wednesday', 'Science club in the garden', '7'],
