@@ -30,9 +30,16 @@ jobs:
         run: test "v$(node -p 'require("./package.json").version')" = "${GITHUB_REF_NAME}"
       - name: Store packages (Chrome Web Store, Edge, addons.mozilla.org with sources)
         run: |
-          node scripts/copy-pdfjs.mjs
-          npx wxt zip
-          npx wxt zip -b firefox
+          npm run zip
+          npm run zip:firefox
+      - name: Check the packages carry pdf.js and the text recognition files
+        run: |
+          for b in chrome firefox; do
+            files=$(unzip -Z1 .output/cleartag-*-$b.zip)
+            test "$(grep -c '^ocr/.*\.traineddata\.gz$' <<< "$files")" -eq 8
+            grep -q 'tesseract-core.*\.wasm$' <<< "$files"
+            grep -q '^pdfjs/' <<< "$files"
+          done
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: .output/*.zip
