@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.8.0] - 2026-12-28
+
+### Added
+- **Text recognition for scanned pages (OCR), on the device**: "Read the text" writes the recognised text invisibly under the print and tags the result. English, Spanish, French, German, Portuguese, Italian, Hindi and Tamil are included; other Tesseract language files can be opened from disk. Nothing is downloaded or uploaded.
+- Tilted, shadowed and grainy scans are evened out for reading, and pages scanned sideways or upside down are turned upright. Pictures on a scanned page become figures.
+- **Words to check**: the words the recogniser was unsure of, each beside its picture, and a search for any other word. Corrections change the text in place and keep the tags. Pages that could hardly be read are named.
+- Fix all can read the scans in a folder too, and the triage CSV has a "Scanned pages" column.
+- New review items: recognised text compared with the page (Matterhorn 08-001), pages that are only a picture with alternative text, and faint print on scans.
+
+### Changed
+- Untagged scans count as "Needs work" in the batch view, not "Rebuild".
+- Text levelled on a slightly tilted page stays in its paragraph in automatic tagging, and a numbered bold title right above its paragraph ("1. Introduction") becomes a heading.
+- The box of a clipped image is the part that shows.
+- The extension grows from 4 MB to 20 MB (a 16 MB download), most of it language data.
+
 ## [0.7.1] - 2026-12-21
 
 ### Changed

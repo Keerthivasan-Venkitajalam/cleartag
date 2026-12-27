@@ -5,9 +5,9 @@
 # ClearTag
 
 **Check, tag and fix PDF accessibility on your own computer.**
-PDF/UA and WCAG checks, automatic tagging of untagged PDFs, a screen-reader view of the reading order, and safe fixes, for one file or a whole folder, in a browser extension and a website. Nothing is uploaded.
+PDF/UA and WCAG checks, automatic tagging of untagged PDFs, text recognition for scans, a screen-reader view of the reading order, and safe fixes, for one file or a whole folder, in a browser extension and a website. Nothing is uploaded.
 
-[![version](https://img.shields.io/badge/version-0.7.1-blue?style=for-the-badge)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-0.8.0-blue?style=for-the-badge)](CHANGELOG.md)
 [![license](https://img.shields.io/badge/license-MIT-green?style=for-the-badge)](LICENSE)
 [![PDF/UA](https://img.shields.io/badge/PDF%2FUA--1-ISO%2014289--1-3d4ff0?style=for-the-badge)](https://pdfa.org/resource/the-matterhorn-protocol/)
 [![CI](https://img.shields.io/github/actions/workflow/status/Keerthivasan-Venkitajalam/cleartag/ci.yml?branch=main&style=for-the-badge&label=CI)](https://github.com/Keerthivasan-Venkitajalam/cleartag/actions/workflows/ci.yml)
@@ -41,6 +41,23 @@ The tools that check them are Windows-only desktop programs, expensive plug-ins,
   - running headers, footers and page numbers (the same text on many pages, in the top or bottom band) marked as pagination artifacts, and lines, fills and backgrounds as artifacts.
 
   Then the result opens for review in the screen-reader view and the tag editor. On 80 real untagged PDFs (papers, theses, slides, forms, a 352-page textbook), every file came out with all content tagged or marked as an artifact, every tag reachable, and identical drawing; the textbook took 8 seconds.
+- **Reads scanned pages** (OCR), on the computer. A scan is a picture, so a screen reader finds nothing in it. ClearTag reads the pages, writes the text invisibly under the print, word on word, and then tags it like any other PDF, so the scan can be searched, copied and read aloud and looks the same as before:
+  - English, Spanish, French, German, Portuguese, Italian, Hindi and Tamil are built in, and any other [Tesseract language file](https://github.com/tesseract-ocr/tessdata_fast) can be opened from disk;
+  - shadows, grain and tilt are evened out for reading; pages that went through sideways or upside down are turned upright;
+  - charts and photos on the page become figures with their own box, ready for alternative text;
+  - the words it was unsure of are listed next to their picture to confirm or correct, and any other word can be found and corrected. Corrections go into the file in place, with the tags kept;
+  - pages that could hardly be read (handwriting, very faint print) are named.
+
+  On 40 simulated scans (10 English pages, among them journal papers with tables and charts, a report and a syllabus, each at four qualities) it found this share of the words:
+
+  | Scan | Words found | Words right |
+  |---|---|---|
+  | Clean, 300 dpi | 98.0% | 97.3% |
+  | Office, 200 dpi | 98.1% | 97.6% |
+  | Poor, 150 dpi | 96.6% | 97.0% |
+  | Fax, 100 dpi | 95.8% | 95.9% |
+
+  Words it was more than 90% sure of were right 99% of the time; those under 80% were right about two times in three, which is why a person is shown them. A page takes a few seconds.
 - **Shows the reading order** a screen reader will follow, as numbered boxes on the page (text and images), and outlines text and images that are not tagged at all.
 - **Measures text contrast** from the rendered page, not from the PDF's color operators, so transparency, images behind text and blend modes count. Each text run gets its ratio against WCAG 1.4.3 (4.5:1, or 3:1 for large text). Faint text is outlined on the page with its colors, and text that passes only if it is bold is marked separately.
 - **Screen-reader view.** Lists what a screen reader announces, element by element ("Heading level 2", "Table, 4 rows, 2 columns", "Graphic" with no description), and can read it aloud.
@@ -66,6 +83,8 @@ The tools that check them are Windows-only desktop programs, expensive plug-ins,
 - **Keyboard shortcut:** Alt+Shift+K checks the PDF in the current tab.
 
 <img alt="An untagged annual report after automatic tagging: numbered boxes for the title, headings, a paragraph, a three-item list and a chart, with the screen reader tab announcing them" src="docs/autotag.jpg" width="900">
+
+<img alt="A tilted, shadowed scan of a library notice after text recognition: numbered boxes over its title, list and timetable, and the screen reader tab reading them out" src="docs/scan.jpg" width="900">
 
 <img alt="The screen reader tab listing announcements in reading order, with the first item highlighted on the page" src="docs/screen-reader.jpg" width="900">
 
@@ -93,14 +112,14 @@ The IRS's own Form W-9 (March 2024) declares PDF/UA-1. ClearTag finds two real p
 | Annotations | Tab order follows structure; links tagged and described; other annotations described | 28 | 2.4.3, 2.4.4 |
 | Forms | Every field has a name (tooltip); fields are in the structure tree | 28 | 4.1.2, 3.3.2 |
 | Fonts | Embedded; ToUnicode for composite and Type 3 fonts | 31, 10 | 1.3.1 |
-| Scans | Image-only pages that need OCR | 08 | 1.4.5 |
+| Scans | Image-only pages that need OCR; recognised text listed for a person to compare | 08 | 1.4.5 |
 | Navigation | Bookmarks in long documents | | 2.4.5 |
 | Contrast | Every text run measured on the rendered page (first 80 pages) | 04 | 1.4.3 |
 | Needs a person | Reading order, alt text accuracy, color, text on busy backgrounds, header/footer artifacts, link text | 04, 09, 13, 18, 28 | various |
 
 Passing every automated check does not make a document accessible or legally compliant. The Matterhorn Protocol lists 47 failure conditions only a person can judge, and ClearTag keeps those as an explicit "needs a person" list, never counted as passed.
 
-**Not yet:** tables with cells merged down several rows or several header rows (automatic tagging reads the first row as headers), two columns drawn line by line straight across the page, OCR of scanned pages, contrast of non-text graphics (1.4.11), and comparison against veraPDF across a public corpus. See the [roadmap](#roadmap). The on-device alt-text drafts depend on the browser: they need Chrome's built-in model with image input, and the button only appears where the browser offers it (it did not on the machines this release was tested on).
+**Not yet:** tables with cells merged down several rows or several header rows (automatic tagging reads the first row as headers), two columns drawn line by line straight across the page, handwriting, scanned pages inside a PDF that already has tags, contrast of non-text graphics (1.4.11), and comparison against veraPDF across a public corpus. See the [roadmap](#roadmap). The on-device alt-text drafts depend on the browser: they need Chrome's built-in model with image input, and the button only appears where the browser offers it (it did not on the machines this release was tested on).
 
 ## Install
 
@@ -128,6 +147,8 @@ PDF bytes ──► pdf-lib ──► structure tree, RoleMap, MarkInfo, XMP, an
 - `src/core/checks.ts`, `fixes.ts`, `html.ts` and `report.ts`: the checks, fixes (including the tag editor's), screen-reader view and HTML export, and the report.
 - `src/core/contrast.ts` and `src/ui/contrast.ts`: WCAG contrast math and colour estimation from pixels (anti-aliased edges ignored), and the off-screen rendering.
 - `src/core/autotag.ts`: automatic tagging, in two passes. The first numbers every piece of text and lets pdf.js say what each reads and where it sits; the second decides headings, lists, figures, links and artifacts and writes the tags into the untouched file at byte offsets.
+- `src/ocr`: text recognition in web workers, with [Tesseract](https://github.com/tesseract-ocr/tesseract) compiled to WebAssembly. Around the engine it evens out light and grain, levels and turns the page, finds the pictures, and goes back for single characters the engine passes over.
+- `src/core/ocr.ts`: writes the text layer. It uses an embedded font of blank glyphs whose widths make each word exactly as wide as its print, marks each line so a correction can replace it later, and draws pictures on the page as figures of their own.
 - `src/core/autofix.ts`, `forms.ts`, `lang.ts` and `zip.ts`: everything at once for batch work, form field names, language detection, and the ZIP of fixed files.
 - `src/core/acr.ts` and `batch.ts`: the conformance report and batch triage.
 - `src/entrypoints/studio`: the app. It is the same code in the extension and on the website.
@@ -145,6 +166,7 @@ npm run fixtures       # rebuild test PDFs (LibreOffice for the tagged one)
 
 ## Roadmap
 
+Done in 0.8.0: text recognition for scanned pages, on the device.
 Done in 0.7.0: grouping items into lists and tables by hand.
 Done in 0.6.0: tagging an area by hand, marking elements and leftover lines as decoration.
 Done in 0.5.0: reading order from the layout; table cells that span columns and header columns; old tags inside reused drawings cleared.
@@ -152,7 +174,7 @@ Done in 0.4.0: tables, contents pages and column lists in automatic tagging; WCA
 Done in 0.3.0: automatic tagging of untagged PDFs, Fix all for a folder with a ZIP download, form field names, language detection.
 Done in 0.2.0: contrast from the rendered page, a tag editor (retag and reorder), batch triage, the conformance report, and on-device alt-text drafts.
 
-1. OCR for scanned pages, on the device.
+1. Scanned pages inside tagged PDFs, and small tables with two columns.
 2. Contrast of non-text graphics (WCAG 1.4.11): chart lines, icons, form borders.
 3. Batch from a Canvas or Moodle course export.
 4. Tables, part three: cells merged down rows, several header rows.
@@ -160,4 +182,4 @@ Done in 0.2.0: contrast from the rendered page, a tag editor (retag and reorder)
 
 ## License
 
-MIT. ClearTag uses [pdf-lib](https://github.com/Hopding/pdf-lib) (MIT) and [pdf.js](https://github.com/mozilla/pdf.js) (Apache-2.0).
+MIT. ClearTag uses [pdf-lib](https://github.com/Hopding/pdf-lib) (MIT), [pdf.js](https://github.com/mozilla/pdf.js) (Apache-2.0), and [Tesseract](https://github.com/tesseract-ocr/tesseract) with its language data (Apache-2.0) through [tesseract.js-core](https://github.com/naptha/tesseract.js-core) (Apache-2.0).

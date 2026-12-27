@@ -114,6 +114,8 @@ export interface ContrastSummary {
   failing: ContrastRun[];
   /** Runs on a busy background where the estimate is unreliable. */
   uncertain: number;
+  /** Pages (from 0) with recognised text whose print looks faint. Blur and grain do that to black ink too. */
+  faintScans?: number[];
 }
 
 export const hex = (c: RGB) => `#${c.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;

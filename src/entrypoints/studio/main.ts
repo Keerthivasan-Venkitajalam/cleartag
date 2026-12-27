@@ -4,19 +4,21 @@ import { type Analysis, analyze } from '../../core/analyze';
 import { fixAll, shouldAutoTag } from '../../core/autofix';
 import { autoTag } from '../../core/autotag';
 import { type BatchRow, batchHtml, batchRow, errorRow, sortRows, toCsv } from '../../core/batch';
-import { audit, type CheckResult, type FixId, headingTexts } from '../../core/checks';
+import { audit, type CheckResult, type FixId, headingTexts, pageList } from '../../core/checks';
 import { hex } from '../../core/contrast';
 import { applyFixes, EDITABLE_ROLES, type TagEdit, type TagGroup } from '../../core/fixes';
 import { fieldsOf, KIND_LABEL, suggestFieldNames } from '../../core/forms';
 import { type Announcement, announcements, toHtml } from '../../core/html';
 import { buildModel, type McRef, nodeKey, type StructNode } from '../../core/model';
 import { allText, detectLanguage } from '../../core/lang';
+import { addTextLayer, correctWords, doubtfulWords, type OcrLayer, ocrPages, ocrApplied, pagesToRead, type ToRead } from '../../core/ocr';
 import { reportHtml } from '../../core/report';
 import { type Area, tagAreas } from '../../core/tagbox';
 import type { Box } from '../../core/text';
 import { aiStatus, cropRegion, draftAlt } from '../../ui/ai';
 import { measureContrast } from '../../ui/contrast';
 import { takeFile } from '../../ui/handoff';
+import { cropWord, guessLanguage, languageFromFile, OCR_LANGUAGES, type OcrLanguage, readPages } from '../../ui/ocr';
 import { openPdf } from '../../ui/pdfjs';
 import { installSpringEasings, Spring, SPRINGS } from '../../ui/spring';
 import { type PageLayers, PageView } from '../../ui/viewer';
@@ -24,7 +26,7 @@ import { zip } from '../../core/zip';
 
 installSpringEasings();
 
-const VERSION = '0.7.1';
+const VERSION = '0.8.0';
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const el = <K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -47,6 +49,8 @@ interface State {
   original: Uint8Array;
   /** What automatic tagging did, when it ran. */
   autoTagged?: string[];
+  /** Text read from scanned pages: what was written, and the words a person has looked at. */
+  ocr?: { layer: OcrLayer; checked: Set<number>; corrected: number };
   /** The language the text looks like, for documents that do not say. */
   detectedLang?: string;
   current: Analysis;
@@ -284,12 +288,313 @@ function renderSummary() {
             ),
           ]
         : []),
-      ...(shouldAutoTag(s.current) ? [autoTagButton('No tags yet. ClearTag can add them from the layout, on this computer.')] : []),
+      ...nextStep(s),
     ),
   );
   // The ring fills with a spring.
   const fill = new Spring(0, (v) => ring.style.setProperty('--p', String(v)), SPRINGS.smooth);
   requestAnimationFrame(() => fill.to(ratio));
+}
+
+/** The one thing to do first with a file that has no tags: read its scans, or tag it. */
+function nextStep(s: State): HTMLElement[] {
+  const scans = s.ocr ? undefined : pagesToRead(s.current);
+  if (scans && s.current.pdf) return [ocrButton(scansText(s, scans))];
+  if (shouldAutoTag(s.current)) return [autoTagButton('No tags yet. ClearTag can add them from the layout, on this computer.')];
+  return [];
+}
+
+function scansText(s: State, scans: ToRead): string {
+  const n = scans.pages.length;
+  const all = n === s.current.audit.pageCount;
+  const which = all
+    ? n === 1
+      ? 'This page is a scan'
+      : 'These pages are scans'
+    : `${n} of ${s.current.audit.pageCount} pages ${n === 1 ? 'is a scan' : 'are scans'}`;
+  return `${which}: ${n === 1 ? 'a picture' : 'pictures'}, with no text for a screen reader. ClearTag can read ${n === 1 ? 'it' : 'them'} on this computer and add tags.`;
+}
+
+// ---------- reading scanned pages ----------
+
+/** Language files the person opened from their own disk, for this visit. */
+const ownLanguages: OcrLanguage[] = [];
+let ocrLanguage: OcrLanguage | undefined;
+
+/** Chooses the language of the scans. The same choice shows wherever it is offered. */
+function ocrLanguageSelect(): HTMLElement {
+  ocrLanguage ??= guessLanguage(state?.current.audit.lang, navigator.language);
+  const sel = el('select', { class: 'ocr-lang' });
+  sel.setAttribute('aria-label', 'Language of the scanned pages');
+  const fill = () => {
+    sel.replaceChildren(
+      ...[...OCR_LANGUAGES, ...ownLanguages].map((l) => el('option', { value: l.code, selected: l.code === ocrLanguage?.code }, l.name)),
+      el('option', { value: '' }, 'Another language…'),
+    );
+  };
+  fill();
+  const file = el('input', { type: 'file', accept: '.traineddata,.gz', hidden: true });
+  sel.addEventListener('change', () => {
+    const chosen = [...OCR_LANGUAGES, ...ownLanguages].find((l) => l.code === sel.value);
+    if (chosen) {
+      ocrLanguage = chosen;
+      for (const other of document.querySelectorAll<HTMLSelectElement>('.ocr-lang')) other.value = chosen.code;
+      return;
+    }
+    fill();
+    toast('Choose a Tesseract language file (.traineddata). There is one for more than a hundred languages at github.com/tesseract-ocr/tessdata_fast.');
+    file.click();
+  });
+  file.addEventListener('change', async () => {
+    const f = file.files?.[0];
+    file.value = '';
+    if (!f) return;
+    try {
+      const l = await languageFromFile(f);
+      if (!ownLanguages.some((x) => x.code === l.code)) ownLanguages.push(l);
+      ocrLanguage = l;
+      fill();
+      toast(`${l.name} is ready.`);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), true);
+    }
+  });
+  return el('span', { class: 'ocr-language' }, sel, file);
+}
+
+function ocrButton(text: string) {
+  const b = el('button', { type: 'button', class: 'primary small read-scans' }, 'Read the text');
+  b.addEventListener('click', runOcr);
+  return el('p', { class: 'cta' }, el('span', {}, text), ocrLanguageSelect(), b);
+}
+
+/** Shows how far a long job is, with a way out. Returns what puts the screen back. */
+function longJob(stop: () => void) {
+  const bar = $<HTMLProgressElement>('busy-bar');
+  const button = $<HTMLButtonElement>('busy-stop');
+  bar.value = 0;
+  bar.hidden = false;
+  button.hidden = false;
+  button.addEventListener('click', stop);
+  return () => {
+    bar.hidden = true;
+    button.hidden = true;
+    button.removeEventListener('click', stop);
+  };
+}
+
+const timeLeft = (seconds: number | undefined) =>
+  seconds === undefined
+    ? ''
+    : seconds > 90
+      ? `, about ${Math.round(seconds / 60)} minutes left`
+      : seconds > 5
+        ? `, about ${Math.ceil(seconds / 5) * 5} seconds left`
+        : '';
+
+/** Reads the scanned pages, writes the text under the pictures, and tags the result. */
+async function runOcr() {
+  const s = state;
+  const scans = s && pagesToRead(s.current);
+  if (!s || !scans || !s.current.pdf) return;
+  const language = ocrLanguage ?? guessLanguage(s.current.audit.lang, navigator.language);
+  stopSpeaking();
+  contrastRun++;
+  show('busy');
+  const progress = (m: string) => ($('busy-msg').textContent = m);
+  const stop = new AbortController();
+  const done = longJob(() => stop.abort());
+  try {
+    progress(`Reading ${plural(scans.pages.length, 'scanned page')}…`);
+    const reads = await readPages(s.current.pdf, scans.pages, {
+      language,
+      taken: scans.taken,
+      signal: stop.signal,
+      onPage: (n, total, left) => {
+        $<HTMLProgressElement>('busy-bar').value = n / total;
+        progress(`Read ${n} of ${plural(total, 'scanned page')}${timeLeft(left)}`);
+      },
+    });
+    done();
+    progress('Writing the text under the pages…');
+    const { bytes, layer } = await addTextLayer(s.source, reads);
+    const ocr = { layer, checked: new Set<number>(), corrected: 0 };
+    if (!layer.words.length) {
+      state = { ...s, ocr };
+      present();
+      startContrast();
+      toast('No text was found on these pages. If they are photos or drawings, they need alternative text.');
+      return;
+    }
+    const tagged = await autoTag(bytes, openPdf, progress);
+    const after = await analyze(tagged.bytes, openPdf, progress);
+    const applied = [...ocrApplied(layer), ...tagged.applied];
+    state = {
+      ...s,
+      original: tagged.bytes,
+      current: after,
+      before: s.before ?? s.current,
+      ocr,
+      autoTagged: applied,
+      applied,
+      detectedLang: detectLanguage(allText(after.text)) ?? (language.tag || undefined),
+      edits: new Map(),
+      areas: [],
+      groups: [],
+      picked: [],
+      items: [],
+      overlays: new Map(),
+    };
+    present();
+    const unsure = doubtfulWords(layer).length;
+    selectTab(unsure ? 'fix' : 'reader');
+    if (unsure) {
+      $('pane-fix').scrollTo({ top: 0 });
+      $('ocr-heading').focus({ preventScroll: true });
+      // On a narrow screen the panel is under the page, not beside it.
+      if (matchMedia('(max-width: 960px)').matches) $('ocr-heading').scrollIntoView({ block: 'start' });
+    }
+    startContrast();
+    toast(
+      unsure
+        ? `${plural(layer.words.length, 'word')} read and tagged. ${unsure} could be wrong: compare them with the page here.`
+        : `${plural(layer.words.length, 'word')} read and tagged. Check the text and the reading order here.`,
+    );
+  } catch (e) {
+    done();
+    show('work');
+    startContrast();
+    if (!stop.signal.aborted) toast(`Could not read the scanned pages: ${e instanceof Error ? e.message : String(e)}`, true);
+  }
+}
+
+const WORDS_AT_ONCE = 24;
+
+/** The words the recogniser was unsure of, each beside its picture, and any other word by search. */
+function ocrCard(s: State): HTMLElement[] {
+  const { layer, checked } = s.ocr!;
+  const waiting = doubtfulWords(layer).filter((k) => !checked.has(k));
+  const inputs = new Map<number, HTMLInputElement>();
+  const list = el('div', { class: 'ocr-words' });
+  const empty = el('p', { class: 'hint' });
+  const save = el('button', { type: 'button', class: 'primary small ocr-save' }, 'These words are right now');
+  save.addEventListener('click', () => saveWords(new Map([...inputs].map(([k, i]) => [k, i.value]))));
+  const fill = (words: number[], none: string) => {
+    inputs.clear();
+    empty.textContent = words.length ? '' : none;
+    save.hidden = !words.length;
+    const shown = words.slice(0, WORDS_AT_ONCE);
+    list.replaceChildren(
+      ...shown.map((k) => {
+        const w = layer.words[k];
+        const input = el('input', { value: w.text, spellcheck: true, maxLength: 200 });
+        input.setAttribute('aria-label', `Word on page ${w.page + 1}, read as ${w.text}`);
+        inputs.set(k, input);
+        input.addEventListener('focus', () => {
+          if (state?.page !== w.page) goToPage(w.page);
+        });
+        // Enter goes to the next word; the form's own button applies fixes, which is not what is meant here.
+        input.addEventListener('keydown', (e) => {
+          if (e.key !== 'Enter') return;
+          e.preventDefault();
+          const next = [...inputs.values()][[...inputs.keys()].indexOf(k) + 1];
+          (next ?? save).focus();
+          next?.select();
+        });
+        const picture = el('canvas', { class: 'ocr-crop' });
+        picture.setAttribute('role', 'img');
+        picture.setAttribute('aria-label', 'The word as it is printed');
+        if (s.current.pdf) cropWord(s.current.pdf, w.page, w.box, picture).catch(() => picture.remove());
+        return el('div', { class: 'ocr-word' }, picture, el('div', {}, input, el('small', {}, `Page ${w.page + 1}`)));
+      }),
+    );
+    if (words.length > shown.length) empty.textContent = `${words.length - shown.length} more after these.`;
+  };
+  fill(waiting, checked.size ? 'All of them are checked.' : 'It was sure of every word. Names and numbers are still worth a look.');
+  const search = el('input', { type: 'search', placeholder: 'Find any word to correct' });
+  search.setAttribute('aria-label', 'Find any recognised word to correct');
+  search.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') e.preventDefault();
+  });
+  search.addEventListener('input', () => {
+    const q = search.value.trim().toLowerCase();
+    if (!q) fill(waiting, 'All of them are checked.');
+    else
+      fill(
+        layer.words.flatMap((w, k) => (w.text.toLowerCase().includes(q) ? [k] : [])),
+        'No word like that was read.',
+      );
+  });
+  return [
+    el('h3', { id: 'ocr-heading', tabIndex: -1 }, waiting.length ? `Words to check (${waiting.length})` : 'Recognised text'),
+    el(
+      'p',
+      { class: 'hint' },
+      waiting.length
+        ? 'Text recognition makes mistakes, and these are the words it was least sure of. Correct what is wrong; clear a box to take out something that is not text.'
+        : 'Text recognition makes mistakes. Read the text against the page in the Screen reader tab, and correct any word here.',
+    ),
+    ...(layer.empty.length ? [el('p', { class: 'hint' }, `Nothing was found on ${pageList(layer.empty.map((p) => p + 1))}.`)] : []),
+    ...(layer.poor.length
+      ? [
+          el(
+            'p',
+            { class: 'ocr-poor' },
+            `${pageList(layer.poor.map((p) => p + 1)).replace(/^p/, 'P')} could hardly be read: handwriting, very faint print, or another language than the one chosen. Most of the text there is guesses, so type what matters yourself, or start over with another language.`,
+          ),
+        ]
+      : []),
+    search,
+    list,
+    empty,
+    save,
+  ];
+}
+
+/** Puts corrected words into the file, in place: tags and edits stay as they are. */
+async function saveWords(values: Map<number, string>) {
+  const s = state;
+  if (!s?.ocr) return;
+  const changes = new Map([...values].filter(([k, v]) => v.trim() !== s.ocr!.layer.words[k].text));
+  const checked = new Set([...s.ocr.checked, ...values.keys()]);
+  try {
+    if (changes.size) {
+      show('busy');
+      $('busy-msg').textContent = 'Correcting the text…';
+      const same = s.current.bytes === s.original;
+      const { files, layer } = await correctWords(same ? [s.original] : [s.original, s.current.bytes], s.ocr.layer, changes);
+      const contrast = s.current.extras.contrast;
+      contrastRun++;
+      const current = await analyze(files.at(-1)!, openPdf, undefined, contrast ? { contrast } : {});
+      const corrected = s.ocr.corrected + changes.size;
+      const line = `${plural(corrected, 'recognised word')} corrected by hand`;
+      const withLine = (list: string[]) => {
+        const rest = list.filter((x) => !/recognised words? corrected by hand$/.test(x));
+        return [rest[0], line, ...rest.slice(1)];
+      };
+      state = {
+        ...s,
+        original: files[0],
+        current,
+        ocr: { layer, checked, corrected },
+        autoTagged: withLine(s.autoTagged ?? []),
+        applied: withLine(s.applied),
+        items: [],
+        overlays: new Map(),
+      };
+      present();
+      if (!contrast) startContrast();
+    } else {
+      state = { ...s, ocr: { ...s.ocr, checked } };
+      renderFix();
+    }
+    selectTab('fix');
+    $('ocr-heading').focus();
+    toast(changes.size ? `${plural(changes.size, 'word')} corrected.` : `${plural(values.size, 'word')} checked.`);
+  } catch (e) {
+    show('work');
+    toast(`Could not correct the text: ${e instanceof Error ? e.message : String(e)}`, true);
+  }
 }
 
 function autoTagButton(text: string) {
@@ -372,6 +677,7 @@ async function startContrast() {
       a.text,
       (done, total) => !cancelled() && status(`Measuring text contrast… page ${done} of ${total}`),
       cancelled,
+      new Set(ocrPages(a.model)),
     );
     if (cancelled() || !summary || !state) return;
     a.extras.contrast = summary;
@@ -887,6 +1193,9 @@ function renderFix() {
     runFixes(form);
   });
 
+  const scans = s.ocr ? undefined : pagesToRead(s.current);
+  if (scans && s.current.pdf) form.append(el('h3', {}, 'Scanned pages'), el('div', { class: 'auto-card' }, ocrButton(scansText(s, scans))));
+  if (s.ocr?.layer.words.length) form.append(...ocrCard(s));
   if (shouldAutoTag(s.current))
     form.append(
       el('h3', {}, 'Tags'),
@@ -901,11 +1210,8 @@ function renderFix() {
         autoTagButton('Takes a few seconds; nothing leaves this computer.'),
       ),
     );
-  else if (!a.tagged && !a.encrypted)
-    form.append(
-      el('h3', {}, 'Tags'),
-      el('p', { class: 'hint' }, 'These pages are pictures without text (scanned). Run text recognition (OCR) first, then open the result here to add tags.'),
-    );
+  else if (s.ocr && !s.ocr.layer.words.length)
+    form.append(el('h3', {}, 'Tags'), el('p', { class: 'hint' }, 'No text was found on these pages, so there is nothing to tag from.'));
   if (s.autoTagged) {
     const undo = el('button', { type: 'button', class: 'link' }, 'Remove them and start over');
     undo.addEventListener('click', startOver);
@@ -1025,7 +1331,7 @@ function renderFix() {
       ),
     ),
     el('div', { class: 'fix-actions' }, el('button', { type: 'submit', class: 'primary' }, 'Apply fixes and check again')),
-    el('p', { class: 'hint' }, 'Fixes change tags and metadata only. Pages look exactly the same. Scanned pages need text recognition (OCR) first.'),
+    el('p', { class: 'hint' }, 'Fixes change tags and metadata only. Pages look exactly the same.'),
   );
   pane.replaceChildren(form);
 }
@@ -1300,6 +1606,7 @@ async function runBatch(files: File[]) {
   $('batch-title').textContent = `Checking ${files.length} PDFs…`;
   for (const id of ['batch-csv', 'batch-report', 'batch-fix']) $<HTMLButtonElement>(id).disabled = true;
   $('batch-zip').hidden = true;
+  $('batch-ocr').hidden = true;
   renderBatch();
   for (const [i, f] of files.entries()) {
     if (batch !== run) return;
@@ -1310,7 +1617,9 @@ async function runBatch(files: File[]) {
       // The structure checks only: no rendering, so hundreds of files take seconds.
       const doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false, throwOnInvalidObject: false });
       const model = buildModel(doc);
-      run.rows.set(f, batchRow(f.name, f.size, audit(model, undefined, doc.isEncrypted)));
+      const checked = audit(model, undefined, doc.isEncrypted);
+      const scans = pagesToRead({ audit: checked, model, encrypted: doc.isEncrypted });
+      run.rows.set(f, batchRow(f.name, f.size, checked, scans?.pages.length));
     } catch (e) {
       run.rows.set(f, errorRow(f.name, f.size, e instanceof Error ? e.message : String(e)));
     }
@@ -1325,6 +1634,29 @@ async function runBatch(files: File[]) {
   run.busy = false;
   for (const id of ['batch-csv', 'batch-report']) $<HTMLButtonElement>(id).disabled = false;
   $<HTMLButtonElement>('batch-fix').disabled = !rows.some((r) => !r.error && r.fixable);
+  renderBatchOcr(rows);
+}
+
+/** Reads one file's scanned pages for Fix all, saying how far it is. */
+const readerFor = (language: OcrLanguage, msg: (m: string) => void) => async (a: Analysis, scans: ToRead) => {
+  if (!a.pdf) return [];
+  return readPages(a.pdf, scans.pages, {
+    language,
+    taken: scans.taken,
+    onPage: (n, total, left) => msg(`read ${n} of ${plural(total, 'scanned page')}${timeLeft(left)}`),
+  });
+};
+
+/** Offers to read scans with Fix all, when some files have them. It takes seconds a page, so it is asked. */
+function renderBatchOcr(rows: BatchRow[]) {
+  const pages = rows.reduce((n, r) => n + r.scanned, 0);
+  const host = $('batch-ocr');
+  host.hidden = !pages;
+  if (!pages) return host.replaceChildren();
+  host.replaceChildren(
+    el('label', { class: 'toggle' }, el('input', { type: 'checkbox', checked: true }), ` Read ${plural(pages, 'scanned page')}`),
+    ocrLanguageSelect(),
+  );
 }
 
 /** Applies every fix that needs no person to every file, and offers them as one ZIP. */
@@ -1339,16 +1671,23 @@ async function fixBatch() {
     return r && !r.error && r.fixable && !run.fixed.has(f);
   });
   const lang = navigator.language || 'en-US';
+  const language = $('batch-ocr').querySelector('input')?.checked ? (ocrLanguage ?? guessLanguage(lang)) : undefined;
   let failed = 0;
   for (const [i, f] of todo.entries()) {
     if (batch !== run) return;
     const row = run.rows.get(f)!;
     const msg = (m: string) => ($('batch-meta').textContent = `Fixing ${i + 1} of ${todo.length}: ${f.name} – ${m}`);
     try {
-      const result = await fixAll(new Uint8Array(await f.arrayBuffer()), f.name, openPdf, { lang }, msg);
+      const result = await fixAll(new Uint8Array(await f.arrayBuffer()), f.name, openPdf, { lang, read: language && readerFor(language, msg) }, msg);
       run.fixed.set(f, result.bytes);
       const failing = result.after.results.filter((c) => c.status === 'fail');
-      row.after = { fail: failing.length, failed: failing.map((c) => c.title), applied: result.applied, autoTagged: result.autoTagged };
+      row.after = {
+        fail: failing.length,
+        failed: failing.map((c) => c.title),
+        applied: result.applied,
+        autoTagged: result.autoTagged,
+        readPages: result.readPages,
+      };
     } catch (e) {
       failed++;
       console.warn('[ClearTag] fix', f.name, e);
@@ -1362,7 +1701,8 @@ async function fixBatch() {
   const after = [...run.rows.values()].reduce((n, r) => n + (r.after?.fail ?? 0), 0);
   $('batch-title').textContent = `${plural(run.fixed.size, 'file')} fixed`;
   $('batch-meta').textContent =
-    `${before} → ${after} failed checks.${failed ? ` ${plural(failed, 'file')} could not be fixed.` : ''} What is left needs a person: alt text, reading order review, or the source file.`;
+    `${before} → ${after} failed checks.${failed ? ` ${plural(failed, 'file')} could not be fixed.` : ''} What is left needs a person: alt text, reading order review, ${[...run.rows.values()].some((r) => r.after?.readPages) ? 'recognised words, ' : ''}or the source file.`;
+  $('batch-ocr').hidden = true;
   $('batch-zip').hidden = run.fixed.size === 0;
   fixBtn.disabled = true;
 }

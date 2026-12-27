@@ -6,6 +6,7 @@ import { applyFixes } from './fixes';
 import { fieldsOf, suggestFieldNames } from './forms';
 import { allText, detectLanguage } from './lang';
 import { buildModel } from './model';
+import { addTextLayer, ocrApplied, type PageRead, pagesToRead, type ToRead } from './ocr';
 
 // Everything ClearTag can fix without a person, in one go, for batch work: tags for untagged
 // files, then title, language, field names, bookmarks, heading levels and the other repairs.
@@ -35,6 +36,8 @@ export interface FixAllResult {
   after: Audit;
   /** Tags were added automatically. */
   autoTagged: boolean;
+  /** Scanned pages whose text was read. */
+  readPages: number;
 }
 
 /** Whether automatic tagging makes sense: untagged, readable, and not only scanned pictures. */
@@ -55,7 +58,11 @@ export async function fixAll(
   bytes: Uint8Array,
   name: string,
   open: OpenPdf,
-  options: { lang?: string } = {},
+  options: {
+    lang?: string;
+    /** Reads scanned pages, when the person wants that done too. */
+    read?: (a: Analysis, scans: ToRead) => Promise<PageRead[]>;
+  } = {},
   onProgress?: (message: string) => void,
 ): Promise<FixAllResult> {
   onProgress?.('Checking…');
@@ -64,9 +71,21 @@ export async function fixAll(
   const applied: string[] = [];
   let work = first;
   let autoTagged = false;
-  if (shouldAutoTag(first)) {
+  let source = bytes;
+  let readPages = 0;
+  const scans = options.read && pagesToRead(first);
+  if (options.read && scans) {
+    onProgress?.('Reading the scanned pages…');
+    const { bytes: read, layer } = await addTextLayer(bytes, await options.read(first, scans));
+    if (layer.words.length) {
+      source = read;
+      readPages = layer.pages.length;
+      applied.push(...ocrApplied(layer));
+    }
+  }
+  if (readPages || shouldAutoTag(first)) {
     onProgress?.('Adding tags…');
-    const tagged = await autoTag(bytes, open);
+    const tagged = await autoTag(source, open);
     applied.push(...tagged.applied);
     work = await analyze(tagged.bytes, open);
     autoTagged = true;
@@ -90,5 +109,5 @@ export async function fixAll(
   onProgress?.('Checking again…');
   const after = await analyze(result.bytes, open);
   for (const p of new Set([first, work, after])) await p.pdf?.destroy();
-  return { bytes: result.bytes, applied, before: first.audit, after: after.audit, autoTagged };
+  return { bytes: result.bytes, applied, before: first.audit, after: after.audit, autoTagged, readPages };
 }

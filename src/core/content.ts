@@ -199,7 +199,25 @@ export function multiply(m1: Matrix, m2: Matrix): Matrix {
 }
 
 /** The unit square under a matrix: where an image lands. */
-export function unitBox(m: Matrix): { x0: number; y0: number; x1: number; y1: number } {
+export interface Rect {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+/** Operators that build a path, and those that paint one. */
+export const CONSTRUCT = new Set(['m', 'l', 'c', 'v', 'y', 're', 'h']);
+export const PAINT_PATH = new Set(['S', 's', 'f', 'F', 'f*', 'B', 'B*', 'b', 'b*']);
+
+export const intersect = (a: Rect, b: Rect): Rect => ({
+  x0: Math.max(a.x0, b.x0),
+  y0: Math.max(a.y0, b.y0),
+  x1: Math.min(a.x1, b.x1),
+  y1: Math.min(a.y1, b.y1),
+});
+
+export function unitBox(m: Matrix): Rect {
   const pts = [
     [0, 0],
     [1, 0],
@@ -246,17 +264,33 @@ export function scanContent(
   depth = 0,
   ctm0: Matrix = IDENTITY,
   inheritedMcid?: number,
+  clip0?: Rect,
 ): ContentScan {
   // The current transformation matrix, saved and restored with q / Q.
   let ctm = ctm0;
-  const saved: Matrix[] = [];
+  // The rectangle drawing is clipped to, when it is one: a picture shows only what lies inside.
+  let clip = clip0;
+  const saved: Array<{ ctm: Matrix; clip?: Rect }> = [];
+  let rects: Rect[] = [];
+  let onlyRects = true;
+  let clipping = false;
+  const endPath = () => {
+    if (clipping && onlyRects && rects.length === 1) clip = clip ? intersect(clip, rects[0]) : rects[0];
+    rects = [];
+    onlyRects = true;
+    clipping = false;
+  };
   const mcidNow = () => {
     for (let k = ids.length - 1; k >= 0; k--) if (ids[k] !== undefined) return ids[k];
     return inheritedMcid;
   };
   const image = () => {
     const s = state();
-    scan.imageBoxes.push({ ...unitBox(ctm), mcid: s === 'tagged' ? mcidNow() : undefined, artifact: s === 'artifact' });
+    scan.imageBoxes.push({
+      ...(clip ? intersect(unitBox(ctm), clip) : unitBox(ctm)),
+      mcid: s === 'tagged' ? mcidNow() : undefined,
+      artifact: s === 'artifact',
+    });
   };
   // Each entry: what the sequence makes its content.
   const stack: Array<'none' | 'tagged' | 'artifact'> = [];
@@ -288,9 +322,11 @@ export function scanContent(
       continue;
     }
     const op = t.value;
-    if (op === 'q') saved.push(ctm);
-    else if (op === 'Q') ctm = saved.pop() ?? ctm;
-    else if (op === 'cm') {
+    if (op === 'q') saved.push({ ctm, clip });
+    else if (op === 'Q') {
+      const st = saved.pop();
+      if (st) ({ ctm, clip } = st);
+    } else if (op === 'cm') {
       const m = operands.filter((o) => o.kind === 'num').map((o) => (o as { value: number }).value);
       if (m.length === 6) ctm = multiply(m as Matrix, ctm);
     } else if (op === 'BMC') {
@@ -326,9 +362,14 @@ export function scanContent(
         image();
         count(false);
       } else if (x?.subtype === 'Form' && x.content && depth < 8) {
-        scanContent(x.content, x.resources ?? NO_RESOURCES, scan, state(), depth + 1, multiply(x.matrix ?? IDENTITY, ctm), mcidNow());
+        scanContent(x.content, x.resources ?? NO_RESOURCES, scan, state(), depth + 1, multiply(x.matrix ?? IDENTITY, ctm), mcidNow(), clip);
       } else if (x) count(false);
-    }
+    } else if (CONSTRUCT.has(op)) {
+      const [x, y, w, h] = operands.map((o) => (o.kind === 'num' ? o.value : Number.NaN));
+      if (op === 're' && Number.isFinite(x + y + w + h)) rects.push(unitBox(multiply([w, 0, 0, h, x, y], ctm)));
+      else onlyRects = false;
+    } else if (op === 'W' || op === 'W*') clipping = true;
+    if (op === 'n' || PAINT_PATH.has(op)) endPath();
     operands.length = 0;
   }
   return scan;

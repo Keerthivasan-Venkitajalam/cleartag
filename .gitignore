@@ -8,4 +8,5 @@ coverage
 .claude/settings.local.json
 tests/*.local.test.ts
 public/pdfjs
+public/ocr
 .claude/

@@ -222,6 +222,56 @@ check(
   `fixed files download as one ZIP (${zipBytes.length} bytes)`,
 );
 
+// ---- a scanned PDF: read on this computer, tagged, and its doubtful words checked ----
+await page.setInputFiles('#file', join(FIX, 'scanned.pdf'));
+await page.waitForFunction(() => document.querySelector('#summary .read-scans'), null, { timeout: 30_000 });
+check((await page.textContent('#summary')).includes('These pages are scans'), 'a scanned file is offered text recognition');
+check((await page.locator('#summary .ocr-lang option').count()) === 9, 'eight languages to read, and one of your own');
+await page.click('#summary .read-scans');
+await page.waitForSelector('#busy-stop:not([hidden])', { timeout: 10_000 });
+await page.click('#busy-stop');
+await page.waitForSelector('#work:not([hidden])', { timeout: 30_000 });
+check(await page.isVisible('#summary .read-scans'), 'reading can be stopped, and started again');
+const began = Date.now();
+await page.click('#summary .read-scans');
+await page.waitForFunction(() => document.querySelector('#summary')?.textContent?.includes('· tagged'), null, { timeout: 120_000 });
+console.log(`  three pages read and tagged in ${((Date.now() - began) / 1000).toFixed(1)} s`);
+check((await page.getAttribute('#tab-fix', 'aria-selected')) === 'true', 'then it opens the words to check');
+const crops = page.locator('.ocr-word canvas');
+await page.waitForFunction(() => [...document.querySelectorAll('.ocr-word canvas')].some((c) => c.width !== 300), null, { timeout: 20_000 });
+check((await crops.count()) > 0, `unsure words stand beside their picture (${(await page.textContent('#ocr-heading')).trim()})`);
+await page.screenshot({ path: join(OUT, 'e2e-ocr.png') });
+await page.fill('#pane-fix input[type=search]', 'Quarterly');
+check((await page.locator('.ocr-word').count()) === 1, 'any word can be found');
+await page.fill('.ocr-word input', 'Yearly');
+await page.click('.ocr-save');
+await page.waitForFunction(() => document.querySelector('#toast')?.textContent?.includes('1 word corrected'), null, { timeout: 30_000 });
+await page.click('#tab-reader');
+const heard = (await page.textContent('#reader-list')).replace(/\s+/g, ' ');
+check(heard.includes('Heading level 1Annual Report') && heard.includes('Yearly Budget Report'), 'scans get headings, and the corrected word is read out');
+await page.waitForTimeout(1500);
+await page.screenshot({ path: join(OUT, 'e2e-ocr-reader.png') });
+await page.click('#tab-export');
+const [readPdf] = await Promise.all([page.waitForEvent('download'), page.click('text=Download the fixed PDF')]);
+const readPath = join(OUT, 'e2e-scanned.pdf');
+await readPdf.saveAs(readPath);
+const readBytes = readFileSync(readPath);
+check(readBytes.includes('/StructTreeRoot') && readBytes.includes('ClearTagBlank'), `searchable, tagged PDF downloads (${readBytes.length} bytes)`);
+
+// ---- scans in Fix all ----
+await page.setInputFiles(
+  '#file',
+  ['scanned.pdf', 'untagged.pdf'].map((f) => join(FIX, f)),
+);
+await page.waitForFunction(() => document.querySelector('#batch-title')?.textContent === '2 PDFs checked', null, { timeout: 60_000 });
+check((await page.textContent('#batch-ocr')).includes('Read 3 scanned pages'), 'Fix all offers to read the scans');
+await page.click('#batch-fix');
+await page.waitForSelector('#batch-zip:not([hidden])', { timeout: 120_000 });
+check(
+  (await page.textContent('#batch-title')) === '2 files fixed',
+  `scans are read and fixed with the rest (${(await page.textContent('#batch-meta')).slice(0, 80)})`,
+);
+
 check(errors.length === 0, `no page errors (${errors.slice(0, 3).join('; ') || 'none'})`);
 check(external.length === 0, `nothing loaded from other hosts (${external.slice(0, 3).join(', ') || 'none'})`);
 

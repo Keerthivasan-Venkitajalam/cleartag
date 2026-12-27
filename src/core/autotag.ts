@@ -1,6 +1,19 @@
 import { PDFArray, PDFBool, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, type PDFObject, PDFRef, PDFStream, PDFString } from 'pdf-lib';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import { emptyScan, IDENTITY, type Matrix, multiply, type Resources, scanContent, tokenize, type Token, unitBox } from './content';
+import {
+  emptyScan,
+  IDENTITY,
+  type Matrix,
+  multiply,
+  type Resources,
+  scanContent,
+  tokenize,
+  type Token,
+  unitBox,
+  CONSTRUCT,
+  PAINT_PATH,
+  intersect,
+} from './content';
 import { decodeStream, joinStreams, pageContents, resourcesOf } from './model';
 import { betterOrder } from './order';
 import { type Box, runBox } from './text';
@@ -65,8 +78,6 @@ export interface Target {
 export type FontLookup = (resourceName: string) => { bold: boolean } | undefined;
 
 const SHOW = new Set(['Tj', 'TJ', "'", '"']);
-const CONSTRUCT = new Set(['m', 'l', 'c', 'v', 'y', 're', 'h']);
-const PAINT_PATH = new Set(['S', 's', 'f', 'F', 'f*', 'B', 'B*', 'b', 'b*']);
 
 /**
  * The operations of a content stream that need tagging, in drawing order. Anything already
@@ -76,10 +87,23 @@ export function findTargets(data: Uint8Array, res: Resources, fonts: FontLookup 
   const out: Target[] = [];
   let ctm: Matrix = IDENTITY;
   let font = '';
-  const saved: Array<{ ctm: Matrix; font: string }> = [];
+  // The rectangle drawing is clipped to, when it is one: a picture shows only what lies inside.
+  let clip: Box | undefined;
+  const saved: Array<{ ctm: Matrix; font: string; clip?: Box }> = [];
   const mc: Array<'plain' | 'skip'> = [];
   const operands: Token[] = [];
   let pathStart = -1;
+  let rects: Box[] = [];
+  let onlyRects = true;
+  let clipping = false;
+  const endPath = () => {
+    if (clipping && onlyRects && rects.length === 1) clip = clip ? intersect(clip, rects[0]) : rects[0];
+    pathStart = -1;
+    rects = [];
+    onlyRects = true;
+    clipping = false;
+  };
+  const visible = (b: Box) => (clip ? intersect(b, clip) : b);
   const blocked = () => mc.includes('skip');
   for (const t of tokenize(data)) {
     if (t.kind !== 'op') {
@@ -88,10 +112,10 @@ export function findTargets(data: Uint8Array, res: Resources, fonts: FontLookup 
     }
     const op = t.value;
     const s = operands.length ? operands[0].start : t.start;
-    if (op === 'q') saved.push({ ctm, font });
+    if (op === 'q') saved.push({ ctm, font, clip });
     else if (op === 'Q') {
       const st = saved.pop();
-      if (st) ({ ctm, font } = st);
+      if (st) ({ ctm, font, clip } = st);
     } else if (op === 'cm') {
       const m = operands.filter((o) => o.kind === 'num').map((o) => (o as { value: number }).value);
       if (m.length === 6) ctm = multiply(m as Matrix, ctm);
@@ -123,23 +147,27 @@ export function findTargets(data: Uint8Array, res: Resources, fonts: FontLookup 
       if (!blocked()) out.push({ kind: 'text', start: s, end: t.end, bold: fonts(font)?.bold });
     } else if (CONSTRUCT.has(op)) {
       if (pathStart < 0) pathStart = s;
-    } else if (op === 'n') pathStart = -1;
+      const [x, y, w, h] = operands.map((o) => (o.kind === 'num' ? o.value : Number.NaN));
+      if (op === 're' && Number.isFinite(x + y + w + h)) rects.push(unitBox(multiply([w, 0, 0, h, x, y], ctm)));
+      else onlyRects = false;
+    } else if (op === 'W' || op === 'W*') clipping = true;
+    else if (op === 'n') endPath();
     else if (PAINT_PATH.has(op)) {
       if (!blocked()) out.push({ kind: 'path', start: pathStart >= 0 ? pathStart : s, end: t.end });
-      pathStart = -1;
+      endPath();
     } else if (op === 'sh') {
       if (!blocked()) out.push({ kind: 'path', start: s, end: t.end });
     } else if (op === 'BI') {
-      if (!blocked()) out.push({ kind: 'image', start: t.start, end: t.end, box: unitBox(ctm) });
+      if (!blocked()) out.push({ kind: 'image', start: t.start, end: t.end, box: visible(unitBox(ctm)) });
     } else if (op === 'Do') {
       const name = [...operands].reverse().find((o) => o.kind === 'name') as { value: string } | undefined;
       const x = name ? res.xobject(name.value) : undefined;
       if (x && !blocked()) {
-        if (x.subtype === 'Image') out.push({ kind: 'image', start: s, end: t.end, box: unitBox(ctm) });
+        if (x.subtype === 'Image') out.push({ kind: 'image', start: s, end: t.end, box: visible(unitBox(ctm)) });
         else if (x.subtype === 'Form' && x.content) {
           const inner = scanContent(x.content, x.resources, emptyScan(), 'none', 1, multiply(x.matrix ?? IDENTITY, ctm));
           const boxes = inner.imageBoxes;
-          const box = boxes.length ? boxes.reduce<Box>((a, b) => union(a, b), boxes[0]) : undefined;
+          const box = boxes.length ? visible(boxes.reduce<Box>((a, b) => union(a, b), boxes[0])) : undefined;
           out.push({ kind: 'form', start: s, end: t.end, formText: inner.textOps > 0, box });
         } else out.push({ kind: 'path', start: s, end: t.end });
       }
@@ -208,6 +236,7 @@ export async function readUnits(pdf: PDFDocumentProxy, pageIndex: number, target
   const view = page.view;
   const content = await page.getTextContent({ includeMarkedContent: true } as never);
   const found = new Map<number, { text: string; box?: Box; size: number; rotated: boolean }>();
+  const level = levelling(content.items as PassOneItem[], view);
   const stack: Array<number | undefined> = [];
   for (const raw of content.items as PassOneItem[]) {
     if (raw.type === 'beginMarkedContentProps' || raw.type === 'beginMarkedContent') {
@@ -222,14 +251,15 @@ export async function readUnits(pdf: PDFDocumentProxy, pageIndex: number, target
     if (raw.str === undefined || !raw.transform) continue;
     const id = [...stack].reverse().find((v) => v !== undefined);
     if (id === undefined) continue;
-    const [a, b, c, d] = raw.transform;
+    const m = level ? multiply(raw.transform as Matrix, level) : raw.transform;
+    const [a, b, c, d] = m;
     const size = Math.hypot(c, d) || Math.hypot(a, b);
     const info = found.get(id) ?? { text: '', size: 0, rotated: false };
     info.text += raw.str + (raw.hasEOL ? ' ' : '');
     if (raw.str.trim()) {
       const rotated = Math.abs(b) > Math.abs(a) * 0.2 || a <= 0;
       if (rotated) info.rotated = true;
-      const box = runBox(raw.transform, raw.width ?? 0, size);
+      const box = runBox(m, raw.width ?? 0, size);
       info.box = info.box ? union(info.box, box) : box;
       info.size = Math.max(info.size, size);
     }
@@ -244,6 +274,37 @@ export async function readUnits(pdf: PDFDocumentProxy, pageIndex: number, target
     units.push({ target: k, text: f.text.replace(/\s+/g, ' '), box: f.box, size: f.size, bold: !!t.bold, rotated: f.rotated });
   }
   return { units, view: { x0: view[0], y0: view[1], x1: view[2], y1: view[3] } };
+}
+
+/**
+ * A page that went through the scanner at a slight angle has all its lines at that angle, and level
+ * boxes around them run into each other. Turned back about the middle of the page, they read as printed.
+ */
+function levelling(items: PassOneItem[], view: number[]): Matrix | undefined {
+  const angles: Array<[number, number]> = [];
+  let all = 0;
+  for (const { str, transform } of items) {
+    const n = str?.trim().length ?? 0;
+    if (!n || !transform) continue;
+    all += n;
+    const angle = Math.atan2(transform[1], transform[0]);
+    if (Math.abs(angle) < 0.2) angles.push([angle, n]);
+  }
+  angles.sort((a, b) => a[0] - b[0]);
+  let half = all / 2;
+  const tilt =
+    angles.find(([, n]) => {
+      half -= n;
+      return half <= 0;
+    })?.[0] ?? 0;
+  if (Math.abs(tilt) < 0.001) return undefined;
+  const alike = angles.reduce((n, [a, k]) => n + (Math.abs(a - tilt) < 0.012 ? k : 0), 0);
+  if (alike < all * 0.7) return undefined;
+  const cos = Math.cos(tilt);
+  const sin = Math.sin(tilt);
+  const cx = (view[0] + view[2]) / 2;
+  const cy = (view[1] + view[3]) / 2;
+  return [cos, -sin, sin, cos, cx - cx * cos - cy * sin, cy + cx * sin - cy * cos];
 }
 
 // ---------- deciding the structure ----------
@@ -423,10 +484,16 @@ export function findTables(lines: Line[]): Grid[] {
 export const LIST_MARKER = /^\s*(?:[•◦▪▫‣⁃●○■□►▸➢✓✔–—−]\s*|[-*]\s+|\(?(?:\d{1,3}|[a-z]|[ivx]{1,5})[.)]\s+|\(?(?:[A-Z]|[IVX]{1,5})\)\s+)/;
 const MARKER_ONLY = /^\s*(?:[•◦▪▫‣⁃●○■□►▸➢✓✔–—−\-*]|\(?(?:\d{1,3}|[a-zA-Z]|[ivxIVX]{1,5})[.)])\s*$/;
 const CAPS_HEADING = /^(?:[IVXLC]{1,6}|[A-Z]|\d{1,2}(?:\.\d{1,2})*)\.?\s+[\p{Lu}\d][\p{Lu}\d\s\-–—:&,/()']{2,}$/u;
+const NUMBERED_TITLE = /^\(?(?:\d{1,2}(?:\.\d{1,2})*|[IVX]{1,5}|[A-Z])[.)]?\s+[\p{Lu}\d]/u;
 const PAGE_NUMBER = /^\s*(?:page|p\.|seite|página|pagina)?\s*[-–]?\s*\d{1,4}\s*[-–]?\s*(?:(?:of|\/|de|von|sur)\s*\d{1,4})?\s*$/i;
 
 const union = (a: Box, b: Box): Box => ({ x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) });
 const height = (b: Box) => b.y1 - b.y0;
+const width = (b: Box) => b.x1 - b.x0;
+const boldLine = (l: Line) => {
+  const words = l.units.filter((u) => /\p{L}/u.test(u.text));
+  return words.length > 0 && words.every((u) => u.bold);
+};
 
 function joinText(units: Unit[]): string {
   let s = '';
@@ -521,7 +588,9 @@ export function groupBlocks(page: number, units: Unit[]): Block[] {
       const below = line.box.y1 <= last.box.y1 + 0.2 * b.size;
       const overlapsX = line.box.x0 < b.box.x1 && line.box.x1 > b.box.x0;
       const limit = b.gap !== undefined ? b.gap + 0.25 * b.size : 0.75 * b.size;
-      if (similar && below && overlapsX && gap <= limit && gap > -0.5 * b.size) {
+      // A short bold line over plain text is its title, however close they are set.
+      const title = b.lines.length === 1 && boldLine(last) && !boldLine(line) && width(last.box) < 0.75 * width(line.box);
+      if (!title && similar && below && overlapsX && gap <= limit && gap > -0.5 * b.size) {
         b.lines.push(line);
         b.units.push(...line.units);
         b.box = union(b.box, line.box);
@@ -597,8 +666,10 @@ export function classify(pages: Array<{ blocks: Block[]; view: Box }>): void {
     const level = Math.min(6, sizes.length + 1);
     for (const [k, b] of content.entries()) {
       const emphasis = b.caps || (b.bold && boldShare < 0.3);
-      if (b.role !== 'P' || !emphasis || b.lines.length !== 1 || !headingLike(b)) continue;
-      if (Math.abs(b.size - body) > body * 0.1 || b.text.length > 90 || /[.,;:]$/.test(b.text)) continue;
+      // "1. Introduction" in bold over a paragraph is a title, not a list of one.
+      const numbered = b.role === 'LI' && b.bold && NUMBERED_TITLE.test(b.text) && content[k + 1]?.role === 'P' && content[k - 1]?.role !== 'LI';
+      if ((b.role !== 'P' && !numbered) || !emphasis || b.lines.length !== 1 || !headingLike(b)) continue;
+      if (b.size < body * 0.9 || b.text.length > 90 || /[.,;:]$/.test(b.text)) continue;
       // A heading introduces something.
       const next = content[k + 1];
       if (!next || next.page !== b.page) continue;

@@ -1,7 +1,8 @@
 import { PDFBool, PDFDict, PDFName, PDFNumber } from 'pdf-lib';
 import { type ContrastSummary, hex } from './contrast';
 import { fieldsOf, KIND_LABEL } from './forms';
-import { type McText, type Model, nodeText, type StructNode, text, xmpOf } from './model';
+import { type McText, type Model, nodeText, type PageInfo, type StructNode, text, xmpOf } from './model';
+import { ocrPages } from './ocr';
 
 // The checks. Each one tests a PDF/UA-1 requirement that software can decide (the Matterhorn
 // Protocol 1.1 lists them by checkpoint) or a WCAG 2.1 success criterion, and says plainly
@@ -589,14 +590,33 @@ export function audit(model: Model, _mcText?: McText, encrypted = false, extras:
   }
 
   // ---- Checkpoint 08: scanned pages ----
-  const scanned = pages.filter((p) => p.scan.images > 0 && p.scan.textOps === 0);
+  // A page that is only a picture may be a photo or a poster, and then alternative text is its text.
+  const described = new Set(all.filter((n) => n.role === 'Figure' && n.alt?.trim()).flatMap((n) => n.mcids.map((m) => `${m.page}:${m.mcid}`)));
+  const pictures = pages.filter((p) => p.scan.images > 0 && p.scan.textOps === 0);
+  const isDescribed = (p: PageInfo) =>
+    p.scan.imageBoxes.some((b) => !b.artifact) && p.scan.imageBoxes.every((b) => b.artifact || described.has(`${p.index}:${b.mcid}`));
+  const scanned = pictures.filter((p) => !isDescribed(p));
+  const posters = pictures.filter(isDescribed);
+  if (posters.length)
+    add({
+      id: 'review-picture-pages',
+      title: 'Pages that are only a picture say everything in their alternative text',
+      status: 'review',
+      detail: `On ${pageList(posters.map((p) => p.index + 1))}.`,
+      help: 'All the text in the picture must be in its alternative text. If there is much of it, the page needs text recognition (OCR) instead.',
+      matterhorn: '08',
+      wcag: ['1.4.5', '1.1.1'],
+      pages: posters.map((p) => p.index + 1),
+    });
   if (scanned.length)
     add({
       id: 'scanned',
       title: 'Pages have real text',
       status: 'fail',
       detail: `${scanned.length} page${scanned.length > 1 ? 's are' : ' is'} images without text (${pageList(scanned.map((p) => p.index + 1))}), probably scanned.`,
-      help: 'Scanned pages need text recognition (OCR) and then tags. Run OCR in your scanner software or Acrobat, then check again.',
+      help: tagged
+        ? 'Scanned pages need text recognition (OCR). ClearTag reads them in files that have no tags yet; for this one, use your scanner software or Acrobat, then check again.'
+        : 'Scanned pages need text recognition (OCR) and then tags. ClearTag does both on this computer (“Read the text”) and then lists the words it was unsure of.',
       matterhorn: '08',
       wcag: ['1.4.5', '1.1.1'],
       pages: scanned.map((p) => p.index + 1),
@@ -641,6 +661,19 @@ export function audit(model: Model, _mcText?: McText, encrypted = false, extras:
     ],
     ['review-links', 'Link text says where it goes', 'Avoid "click here"; the link text alone should make sense.', '28', ['2.4.4']],
   ];
+  // Recognised text is never quite the page: PDF/UA has a person compare the two (Matterhorn 08-001).
+  const read = ocrPages(model).map((p) => p + 1);
+  if (read.length)
+    add({
+      id: 'review-ocr',
+      title: 'Recognised text matches the scanned pages',
+      status: 'review',
+      detail: `The text on ${pageList(read)} was read from a picture (OCR).`,
+      help: 'Text recognition misreads names, numbers and faint print. Compare the text with the pages, numbers first.',
+      matterhorn: '08-001',
+      wcag: ['1.4.5'],
+      pages: read,
+    });
   const cs = extras.contrast;
   if (cs && cs.measured > 0) {
     const hard = cs.failing.filter((f) => !f.boldDependent);
@@ -658,13 +691,24 @@ export function audit(model: Model, _mcText?: McText, encrypted = false, extras:
             .join('; ')}.${partial}`
         : soft.length
           ? `${soft.length} text run${soft.length > 1 ? 's' : ''} at 14–18 pt reach 3:1 but not 4.5:1: enough only if the text is bold.${partial}`
-          : `All ${cs.measured} text runs measured reach 4.5:1 (3:1 for large text).${partial}`,
+          : `${cs.faintScans?.length ? 'No text run measured is clearly too faint' : `All ${cs.measured} text runs measured reach 4.5:1 (3:1 for large text)`}.${partial}`,
       help: 'Measured from the rendered page. Text needs 4.5:1 against its background, large text (18 pt, or 14 pt bold) 3:1. Change the color in the source document; text over images may need a solid backing.',
       matterhorn: '04',
       wcag: ['1.4.3'],
       pages: hard.length ? failPages : unique(soft.map((f) => f.page + 1)),
       count: hard.length,
     });
+    if (cs.faintScans?.length)
+      add({
+        id: 'review-contrast-scan',
+        title: 'Print on scanned pages is dark enough',
+        status: 'review',
+        detail: `The print looks faint in places on ${pageList(cs.faintScans.map((p) => p + 1))}.`,
+        help: 'Blur and grain make black print measure lighter than it is, so a scan can not be failed from its pixels. Look at the page: if the print is hard to read, scan it again with more contrast.',
+        matterhorn: '04',
+        wcag: ['1.4.3'],
+        pages: cs.faintScans.map((p) => p + 1),
+      });
     if (cs.uncertain)
       add({
         id: 'review-contrast-busy',

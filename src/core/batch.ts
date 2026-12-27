@@ -17,25 +17,28 @@ export interface BatchRow {
   problems: string[];
   /** Failed checks ClearTag can fix here. */
   fixable: number;
+  /** Scanned pages ClearTag can read, in a file without tags. */
+  scanned: number;
   /** Set when the file could not be read. */
   error?: string;
   /** Rough effort: what is left once ClearTag's fixes are applied. */
   effort: 'Ready' | 'Quick fixes' | 'Needs work' | 'Rebuild' | 'Unreadable';
   /** After "Fix all": what is still failing, and what was changed. */
-  after?: { fail: number; failed: string[]; applied: string[]; autoTagged: boolean };
+  after?: { fail: number; failed: string[]; applied: string[]; autoTagged: boolean; readPages: number };
 }
 
 /** Failed checks that mean going back to the source document. */
 const HEAVY = new Set(['structure-tree', 'untagged-content', 'scanned', 'encrypted', 'fonts-unicode', 'contrast']);
 
-export function batchRow(name: string, size: number, a: Audit): BatchRow {
+/** `scanned`: how many pages text recognition would read (`pagesToRead`). */
+export function batchRow(name: string, size: number, a: Audit, scanned = 0): BatchRow {
   const automated = a.results.filter((c) => c.status === 'pass' || c.status === 'fail' || c.status === 'warn');
   const failed = a.results.filter((c) => c.status === 'fail');
   const fixable = failed.filter((c) => c.fix).length;
   const heavy = failed.filter((c) => HEAVY.has(c.id));
   const effort: BatchRow['effort'] =
-    // Untagged files with real text can be tagged here, then reviewed: work, not a rebuild.
-    failed.some((c) => c.id === 'scanned' || c.id === 'encrypted')
+    // Untagged files, scans included, can be read and tagged here, then reviewed: work, not a rebuild.
+    failed.some((c) => (c.id === 'scanned' && a.tagged) || c.id === 'encrypted')
       ? 'Rebuild'
       : heavy.length || failed.length - fixable > 0
         ? 'Needs work'
@@ -54,12 +57,28 @@ export function batchRow(name: string, size: number, a: Audit): BatchRow {
     review: a.summary.review,
     problems: [...heavy, ...failed.filter((c) => !HEAVY.has(c.id))].map((c) => c.title),
     fixable,
+    scanned,
     effort,
   };
 }
 
 export function errorRow(name: string, size: number, error: string): BatchRow {
-  return { name, size, pages: 0, tagged: false, passed: 0, automated: 0, fail: 0, warn: 0, review: 0, problems: [], fixable: 0, error, effort: 'Unreadable' };
+  return {
+    name,
+    size,
+    pages: 0,
+    tagged: false,
+    passed: 0,
+    automated: 0,
+    fail: 0,
+    warn: 0,
+    review: 0,
+    problems: [],
+    fixable: 0,
+    scanned: 0,
+    error,
+    effort: 'Unreadable',
+  };
 }
 
 const ORDER: BatchRow['effort'][] = ['Unreadable', 'Rebuild', 'Needs work', 'Quick fixes', 'Ready'];
@@ -82,6 +101,7 @@ export function toCsv(rows: BatchRow[]): string {
     'Effort',
     'Pages',
     'Tagged',
+    'Scanned pages',
     'Checks passed',
     'Checks',
     'Failed',
@@ -100,6 +120,7 @@ export function toCsv(rows: BatchRow[]): string {
       r.effort,
       r.pages,
       r.tagged ? 'yes' : 'no',
+      r.scanned,
       r.passed,
       r.automated,
       r.fail,
@@ -141,7 +162,7 @@ table{border-collapse:collapse;width:100%}th,td{border-bottom:1px solid #d8dee4;
 <main>
 <h1>PDF accessibility triage</h1>
 <p class="meta">${rows.length} files · ${date} · ClearTag ${esc(version)} · checked on this computer</p>
-<p>${count('Rebuild')} need rebuilding from the source (scanned or encrypted), ${count('Needs work')} need work, ${count('Quick fixes')} need only fixes ClearTag can make, ${count('Ready')} passed every automated check${count('Unreadable') ? `, ${count('Unreadable')} could not be read` : ''}. Every file still needs the manual review items.</p>
+<p>${count('Rebuild')} need rebuilding from the source (encrypted, or scans inside a tagged file), ${count('Needs work')} need work, ${count('Quick fixes')} need only fixes ClearTag can make, ${count('Ready')} passed every automated check${count('Unreadable') ? `, ${count('Unreadable')} could not be read` : ''}. Every file still needs the manual review items.</p>
 <table>
 <thead><tr><th scope="col">File</th><th scope="col">Effort</th><th scope="col">Pages</th><th scope="col">Tagged</th><th scope="col">Failed</th><th scope="col">Fixable here</th><th scope="col">Failed checks</th>${rows.some((r) => r.after) ? '<th scope="col">After fixes</th>' : ''}</tr></thead>
 <tbody>

@@ -14,11 +14,14 @@ export async function measureContrast(
   idx: TextIndex,
   onPage?: (done: number, total: number) => void,
   isCancelled: () => boolean = () => false,
+  /** Pages (from 0) whose text was read from a scan: their pixels say too little about the ink to fail it. */
+  scans: ReadonlySet<number> = new Set(),
 ): Promise<ContrastSummary | undefined> {
   const total = Math.min(pdf.numPages, MAX_CONTRAST_PAGES);
   const failing: ContrastRun[] = [];
   let measured = 0;
   let uncertain = 0;
+  const faintScans = new Set<number>();
   for (let i = 0; i < total; i++) {
     if (isCancelled()) return undefined;
     const runs = idx.pages[i]?.runs ?? [];
@@ -68,7 +71,8 @@ export async function measureContrast(
       }
       measured++;
       const need = required(run.size);
-      if (e.ratio < need - TOLERANCE) {
+      if (e.ratio < need - TOLERANCE && scans.has(i)) faintScans.add(i);
+      else if (e.ratio < need - TOLERANCE) {
         const boldDependent = need === 4.5 && run.size >= 14 && e.ratio >= 3 - TOLERANCE;
         failing.push({ page: i, text: run.str, size: run.size, ratio: e.ratio, need, fg: e.fg, bg: e.bg, box: run.box, boldDependent });
       }
@@ -78,5 +82,5 @@ export async function measureContrast(
     // Let the page breathe between renders.
     await new Promise((r) => setTimeout(r, 0));
   }
-  return { measured, pages: total, pageCount: pdf.numPages, failing, uncertain };
+  return { measured, pages: total, pageCount: pdf.numPages, failing, uncertain, faintScans: [...faintScans] };
 }

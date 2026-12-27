@@ -48,6 +48,7 @@
             <li><b>Standards.</b> Checks from the Matterhorn Protocol (PDF/UA-1) and WCAG 2.1, each linked to its requirement.</li>
             <li><b>Measured.</b> Text contrast from the rendered page, reading order drawn on it, and what a screen reader says.</li>
             <li><b>Tags untagged PDFs.</b> Headings, lists, figures, links and form fields from the layout, with headers and page numbers as artifacts. Pages look exactly the same.</li>
+            <li><b>Reads scans.</b> Text recognition for scanned pages in eight languages, on your computer, then the words it was unsure of side by side with the page.</li>
             <li><b>Fixes.</b> Headings, tables, links, alt text, field names, bookmarks, language and metadata, one file or a whole folder at once. Plus a WCAG conformance report.</li>
           </ul>
           <p class="deadline" id="deadline"></p>
@@ -58,6 +59,8 @@
       <section id="busy" class="busy" hidden aria-live="polite">
         <div class="spinner" aria-hidden="true"></div>
         <p id="busy-msg">Reading…</p>
+        <progress id="busy-bar" max="1" value="0" aria-label="Pages read" hidden></progress>
+        <button type="button" class="ghost" id="busy-stop" hidden>Stop</button>
       </section>
 
       <!-- Many files -->
@@ -68,6 +71,7 @@
             <p class="meta" id="batch-meta" aria-live="polite"></p>
           </div>
           <div class="batch-actions">
+            <span class="batch-ocr" id="batch-ocr" hidden></span>
             <button type="button" class="ghost" id="batch-csv" disabled>CSV</button>
             <button type="button" class="ghost" id="batch-report" disabled>Triage report</button>
             <button type="button" class="primary" id="batch-fix" disabled>Fix all</button>
