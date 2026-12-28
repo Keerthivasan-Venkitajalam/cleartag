@@ -67,17 +67,21 @@ export function detectLanguage(text: string): string | undefined {
   const sample = text.slice(0, 60_000);
   const letters = (sample.match(/\p{L}/gu) ?? []).length;
   if (letters < 12) return undefined;
-  // A non-Latin script that makes up a good part of the letters decides it — but only when it is
-  // at least as common as the Latin-script text. A mostly-Latin document with a non-Latin minority
-  // (a bilingual form, a foreign-language quotation or appendix) is told apart by its words below,
-  // not labelled by the minority: its main language is the one most of it is written in.
+  // A non-Latin script that makes up a good part of the letters decides it, but only when it says at
+  // least as much as the Latin text. A mostly Latin document with a minority in another script (a
+  // bilingual form, a long quotation, an appendix) is told apart by its words below.
   const latin = (sample.match(/\p{Script=Latin}/gu) ?? []).length;
+  const kanji = (sample.match(/\p{Script=Han}/gu) ?? []).length;
   let best: [string, number] | undefined;
   for (const [re, code] of SCRIPTS) {
-    const n = (sample.match(re) ?? []).length;
+    let n = (sample.match(re) ?? []).length;
+    // Japanese is written in kana and kanji together.
+    if (code === 'ja' && n) n += kanji;
     if (n > letters * 0.25 && (!best || n > best[1])) best = [code, n];
   }
-  if (best && best[1] >= latin) {
+  // A Chinese, Japanese or Korean character says at least as much as two Latin letters, so a manual
+  // full of product names keeps its own language.
+  if (best && best[1] * (/^(ja|zh|ko)$/.test(best[0]) ? 2 : 1) >= latin) {
     // Kanji with kana is Japanese; Cyrillic with Ukrainian letters is Ukrainian.
     if (best[0] === 'zh' && /[぀-ヿ]/.test(sample)) return 'ja';
     if (best[0] === 'ru' && (sample.match(/[їєіґ]/gi) ?? []).length > 5) return 'uk';

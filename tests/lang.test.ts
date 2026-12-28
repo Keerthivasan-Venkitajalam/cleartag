@@ -3,8 +3,8 @@ import { allText, detectLanguage } from '../src/core/lang';
 
 // Language detection is a pure, self-contained guess that feeds the suggested document language
 // (WCAG 3.1.1). These tests lock in its precision contract: every script it claims to tell apart,
-// the two disambiguations it makes, and — above all — that it stays quiet rather than label a
-// document with a language it is not confident about.
+// the two disambiguations it makes, and above all that it stays quiet rather than label a document
+// with a language it is not confident about.
 
 const EN = 'The council voted on the final list of projects, and the city completed forty of them this year in the east side of town near the river bank.';
 const AR = 'صوت المجلس البلدي على القائمة النهائية للمشاريع وأكملت المدينة أربعين منها هذا العام في الجانب الشرقي من المدينة بالقرب من النهر.';
@@ -41,12 +41,37 @@ describe('detectLanguage: main language of a mixed-script document', () => {
   // mostly-Latin document with a non-Latin minority keeps its real main language.
   it('does not let a non-Latin minority override a Latin-script majority', () => {
     expect(detectLanguage(`${EN} ${AR.slice(0, Math.floor(AR.length * 0.66))}`)).toBe('en');
-    expect(detectLanguage(`${EN} ${ZH.slice(0, Math.floor(ZH.length * 0.55))}`)).toBe('en');
+    expect(detectLanguage(`${EN} ${EN} ${ZH}${ZH}`)).toBe('en');
   });
 
   it('still names the script when the document is mostly non-Latin', () => {
     // Arabic prose with a few Latin brand names is Arabic, not undefined.
     expect(detectLanguage(`${AR} Microsoft Google Apple`)).toBe('ar');
+  });
+
+  // These say more in fewer characters: the Latin letters outnumber them, and still the text is theirs.
+  it('keeps Japanese, Chinese and Korean manuals full of product names in their own language', () => {
+    expect(
+      detectLanguage(
+        'このガイドでは Google Chrome と Microsoft Edge に ClearTag をインストールする方法を説明します。まず Chrome Web Store を開き、検索欄に ClearTag と入力してください。次に Add to Chrome を選びます。PDF ファイルを開くと Checks タブに結果が表示されます。',
+      ),
+    ).toBe('ja');
+    // Kana and kanji count together: neither alone is a quarter of this one.
+    expect(
+      detectLanguage(
+        '本研究では Transformer と Convolutional Neural Network を用いた画像認識の性能を比較した。ImageNet と CIFAR における実験の結果、Vision Transformer の精度が最も高かった。実装には PyTorch と TensorFlow を使用した。',
+      ),
+    ).toBe('ja');
+    expect(
+      detectLanguage(
+        '本指南介绍如何在 Google Chrome 和 Microsoft Edge 中安装 ClearTag。请先打开 Chrome Web Store，搜索 ClearTag，然后点击 Add to Chrome 按钮。打开 PDF 文件后，可以在 Checks 页面查看结果。',
+      ),
+    ).toBe('zh');
+    expect(
+      detectLanguage(
+        '이 안내서는 Google Chrome 과 Microsoft Edge 에 ClearTag 를 설치하는 방법을 설명합니다. 먼저 Chrome Web Store 를 열고 ClearTag 를 검색한 다음 Add to Chrome 을 누르세요. PDF 파일을 열면 Checks 탭에 결과가 표시됩니다.',
+      ),
+    ).toBe('ko');
   });
 });
 
