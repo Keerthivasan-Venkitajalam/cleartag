@@ -7,7 +7,7 @@
 **Check, tag and fix PDF accessibility on your own computer.**
 PDF/UA and WCAG checks, automatic tagging of untagged PDFs, text recognition for scans, a screen-reader view of the reading order, and safe fixes, for one file or a whole folder, in a browser extension and a website. Nothing is uploaded.
 
-[![version](https://img.shields.io/badge/version-0.8.0-blue?style=for-the-badge)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-0.8.1-blue?style=for-the-badge)](CHANGELOG.md)
 [![license](https://img.shields.io/badge/license-MIT-green?style=for-the-badge)](LICENSE)
 [![PDF/UA](https://img.shields.io/badge/PDF%2FUA--1-ISO%2014289--1-3d4ff0?style=for-the-badge)](https://pdfa.org/resource/the-matterhorn-protocol/)
 [![CI](https://img.shields.io/github/actions/workflow/status/Keerthivasan-Venkitajalam/cleartag/ci.yml?branch=main&style=for-the-badge&label=CI)](https://github.com/Keerthivasan-Venkitajalam/cleartag/actions/workflows/ci.yml)

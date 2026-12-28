@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-28
+
 ### Fixed
 - The suggested document language is the one most of the text is written in: a long quotation or an appendix in another script no longer decides it. Japanese is counted in kana and kanji together, so documents full of Latin names are recognised more often.
 
